@@ -10,9 +10,13 @@ const users = ref([])
 const collections = ref([])
 const grants = ref([])
 const loading = ref(false)
+const usersFailed = ref(false)
 const grantsFailed = ref(false)
 const granting = ref(false)
 const revokingId = ref('')
+
+// 名单请求序号：快速切换知识库时，旧请求即使后返回也不得覆盖新库名单
+let grantsReqSeq = 0
 
 const selectedUserId = ref('')
 const selectedCollectionId = ref('')
@@ -26,6 +30,7 @@ const userName = (id) => {
 
 async function loadBase() {
   loading.value = true
+  usersFailed.value = false
   try {
     const [us, cs] = await Promise.all([api.listUsers(), api.listCollections()])
     users.value = us || []
@@ -37,6 +42,7 @@ async function loadBase() {
     await loadGrants()
   } catch (e) {
     notify(e.message, 'error')
+    usersFailed.value = true
   } finally {
     loading.value = false
   }
@@ -48,16 +54,20 @@ async function loadGrants() {
     grantsFailed.value = false
     return
   }
+  const seq = ++grantsReqSeq
   loading.value = true
   grantsFailed.value = false
   try {
-    grants.value = (await api.listCollectionGrants(selectedCollectionId.value)) || []
+    const rows = (await api.listCollectionGrants(selectedCollectionId.value)) || []
+    if (seq !== grantsReqSeq) return // 旧请求，丢弃
+    grants.value = rows
   } catch (e) {
+    if (seq !== grantsReqSeq) return // 旧请求失败，不影响当前
     notify(e.message, 'error')
     grants.value = []
     grantsFailed.value = true
   } finally {
-    loading.value = false
+    if (seq === grantsReqSeq) loading.value = false
   }
 }
 
@@ -119,7 +129,8 @@ onMounted(loadBase)
                 {{ u.name }}（{{ u.id.slice(0, 8) }}）
               </option>
             </select>
-            <p v-if="!members.length" class="muted">没有可授权的 member 用户</p>
+            <p v-if="usersFailed" class="muted">用户列表加载失败，请重试</p>
+            <p v-else-if="!members.length" class="muted">没有可授权的 member 用户</p>
 
             <label class="access-label">选择知识库</label>
             <select v-model="selectedCollectionId" class="access-select" @change="loadGrants">
