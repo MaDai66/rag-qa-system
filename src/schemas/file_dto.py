@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Json
+from pydantic import BaseModel
 from typing import Optional
 from datetime import datetime
 from uuid import UUID
@@ -9,7 +9,7 @@ class FileDTO(BaseModel):
     collection_id: Optional[UUID]
     collection_name: Optional[str] = None
     file_extension: Optional[str]
-    cmetadata: Optional[Json]
+    cmetadata: Optional[dict]
     create_time: datetime
 
     model_config = {
