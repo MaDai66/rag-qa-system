@@ -94,6 +94,14 @@ export const api = {
   listChunks: (fileId) => request(`/chunks/file/${fileId}`),
   getChunk: (chunkId) => request(`/chunks/chunk/${chunkId}`),
 
+  // B5：授权管理（后端 grants 接口，全部 require_db_admin，权限以后端为准）
+  listUsers: () => request('/users/'),
+  listCollectionGrants: (collectionId) => request(`/grants/collection/${collectionId}`),
+  grantRead: (userId, collectionId) =>
+    request('/grants/', { method: 'POST', body: { user_id: userId, collection_id: collectionId, permission: 'read' } }),
+  revokeGrant: (userId, collectionId) =>
+    request('/grants/', { method: 'DELETE', query: { user_id: userId, collection_id: collectionId } }),
+
   getDict: (key) => request(`/dicts/${key}`),
   // 后端收的是裸数组 [{"key":..., "value":...}]，不是包在对象里
   saveDicts: (items) => request('/dicts/batch-upsert', { method: 'POST', body: items }),

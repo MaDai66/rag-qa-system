@@ -6,12 +6,16 @@ import ChatView from './views/ChatView.vue'
 import DocsView from './views/DocsView.vue'
 import LoginView from './views/LoginView.vue'
 import SettingsDrawer from './views/SettingsDrawer.vue'
+import AccessManagement from './views/AccessManagement.vue'
 
 const collections = ref([])
 const activeId = ref('')
 const tab = ref(
   new URLSearchParams(window.location.search).get('tab') === 'docs' ? 'docs' : 'chat'
 )
+// B5：授权管理页签只对 admin 渲染；member 即使手动改 URL 也不会得到入口，
+// 且后端 grants 接口 require_db_admin 兜底。
+const TAB_ACCESS = 'access'
 // 登录后身份只有一个来源：token。用户不再手动选，聊天永远以当前登录人为准。
 const currentUser = ref(null)
 const creating = ref(false)
@@ -157,6 +161,11 @@ onMounted(async () => {
         <nav class="tabs">
           <button :class="{ on: tab === 'chat' }" @click="tab = 'chat'">对话</button>
           <button :class="{ on: tab === 'docs' }" @click="tab = 'docs'">文档</button>
+          <button
+            v-if="currentUser.role === 'admin'"
+            :class="{ on: tab === TAB_ACCESS }"
+            @click="tab = TAB_ACCESS"
+          >授权管理</button>
         </nav>
         <button
           v-if="currentUser.role === 'admin'"
@@ -174,11 +183,12 @@ onMounted(async () => {
         :user-id="currentUser.id"
       />
       <DocsView
-        v-else
+        v-else-if="tab === 'docs'"
         :key="'docs-' + activeId"
         :collection-id="activeId"
         :role="currentUser.role"
       />
+      <AccessManagement v-else-if="tab === TAB_ACCESS" />
     </main>
 
     <SettingsDrawer v-if="settingsOpen" @close="settingsOpen = false" />

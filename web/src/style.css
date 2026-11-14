@@ -884,3 +884,12 @@ table.files td.actions button.danger:hover {
   font-size: 12px;
   color: var(--danger);
 }
+
+/* B5：授权管理面板 */
+.access-inner { padding: 18px 0; }
+.access-grid { display: flex; gap: 24px; flex-wrap: wrap; }
+.access-panel { flex: 1 1 320px; min-width: 280px; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 16px; }
+.access-title { margin: 0 0 12px; font-size: 15px; }
+.access-label { display: block; margin: 10px 0 4px; color: #6b7280; font-size: 13px; }
+.access-select { width: 100%; padding: 7px 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #111827; }
+.access-panel .btn { margin-top: 14px; }
