@@ -19,6 +19,7 @@ from src.handler.llm_model.llm_factory import LLMFactory
 from src.handler.prompt.prompt_template import CustomPromptTemplate
 from src.handler.search import EmbeddingSearch, SearchMode, search_handler_map
 from src.services.chunk_service import ChunkService
+from src.services.collection_auth import CollectionAuthService
 from src.services.data_dictionary_service import DataDictionaryService
 from singleton_decorator import singleton
 from langchain_core.messages import AIMessage, HumanMessage
@@ -28,6 +29,20 @@ from src.utils.serializers import json_serializer
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.handler.callback_handler import CustomCallbackHandler
 logger = get_logger(__name__)
+
+
+class CollectionAccessDenied(Exception):
+    """知识库访问被拒绝（B2-B，Handler 层二次授权失败）。
+
+    reason 是内部授权原因（user_disabled / collection_not_found / no_read_grant 等），
+    只允许写服务端日志，绝不回传客户端；客户端统一收到 HTTP 403 + 通用文案。
+    其他模型调用异常、检索异常不得复用本异常，以免被路由层误判成权限拒绝。
+    """
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(f"Collection access denied: {reason}")
+
 
 @singleton
 class ChatModelHandler:
@@ -109,6 +124,13 @@ class ChatModelHandler:
         
         
     async def get_rag_response(self, user_id, collection_id,message,db):
+        # Handler 层二次授权（B2-B）：任何调用入口（含未来新增的脚本、定时任务、新路由）
+        # 都必须先过这道闸。检查在初始化 LLM 链、向量/全文检索、RRF、重排、LLM 调用之前；
+        # 拒绝时抛业务异常，由路由层统一转 HTTP 403，不在此处继续执行任何后续步骤。
+        access = await CollectionAuthService(db).can_access(user_id, collection_id)
+        if not access.allowed:
+            raise CollectionAccessDenied(access.reason)
+
         user_message =  HumanMessage(content=message)
         chain = await self.init_chain(user_id,True)
         
@@ -145,9 +167,9 @@ class ChatModelHandler:
             threshold_vector, threshold_fulltext, opts=opts
         )
 
-        # 构建上下文
+        # 构建上下文（B2-B：collection_id 参与 chunk -> file -> collection 归属校验）
         context_str, chunk_dict, context_list = await self._build_context(
-            chunk_ids, db, message=message, top_n=top_n, opts=opts)
+            chunk_ids, db, collection_id, message=message, top_n=top_n, opts=opts)
 
         config = {"configurable": {"session_id": user_id},"callbacks":self.callbacks}
         response = await chain.ainvoke({"question": user_message,"context": context_str}, config=config)
@@ -274,10 +296,13 @@ class ChatModelHandler:
         logger.info(f"重排后分数: {[round(s, 4) for _, s in ranked]}")
         return [c for c, _ in ranked]
 
-    async def _build_context(self, chunk_ids, db, message=None, top_n=None, opts=None):
+    async def _build_context(self, chunk_ids, db, collection_id, message=None, top_n=None, opts=None):
         """
         根据chunk IDs构建上下文字符串和chunk字典
 
+        collection_id 是必填归属约束（B2-B）：chunk 必须经 chunk.file_id -> file.uuid ->
+        file.collection_id 归属到该知识库，跨库 / 不存在 / 归属无效的 chunk 直接丢弃，
+        不因个别 chunk 不合法而把整个请求降级为无授权访问。
         message / top_n / opts 只有做「保序」「重排」改造时才用得到，
         默认全为 None 时行为跟改造前完全一致。
         """
@@ -287,7 +312,12 @@ class ChatModelHandler:
         opts = opts or {}
 
         chunk_service = ChunkService(db)
-        chunks = await chunk_service.get_chunks_by_ids(chunk_ids)
+        chunks = await chunk_service.get_chunks_by_ids_in_collection(chunk_ids, collection_id)
+
+        # 只记录被过滤的数量，不记录 chunk 正文
+        filtered = len(chunk_ids) - len(chunks)
+        if filtered:
+            logger.warning(f"_build_context 过滤跨库/无效 chunk: {filtered} 个 (collection_id={collection_id})")
 
         # 【改造项：保序】get_chunks_by_ids 是 `WHERE uuid IN (...)`，不带 ORDER BY，
         # 检索算出来的相关性顺序会在这一步丢掉 —— 喂给模型的 5 段变成物理存储顺序。
@@ -312,8 +342,7 @@ class ChatModelHandler:
             }
         
         context_str = "\n".join(context_list)
-        logger.info(f"context_list: {context_list}")
-        logger.info(f"context_str: {context_str}")
+        logger.info(f"_build_context: 传入 {len(chunk_ids)} 个 chunk_id, 命中 {len(chunks)} 个, 过滤 {filtered} 个")
 
         return context_str, chunk_dict, context_list
     

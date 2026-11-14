@@ -6,6 +6,7 @@ from sqlalchemy import delete, select, text, update
 from src.core.exception_handler import handle_db_exceptions
 from src.dao.base_dao import BaseDAO
 from src.models.chunk import Chunk
+from src.models.file import File
 from src.utils.sql_template_manager import SQLTemplateManager
 
 class ChunkDAO(BaseDAO):
@@ -29,19 +30,62 @@ class ChunkDAO(BaseDAO):
         return result.scalars().all()
     
     @handle_db_exceptions
-    async def get_chunks_by_ids(self, chunk_ids: list[UUID]):
+    async def get_chunks_by_ids_in_collection(self, chunk_ids: list[UUID], collection_id):
         """
-        根据 chunk_id 列表查询 Chunk 内容。
-        
+        按 chunk_id 列表查询 Chunk 内容，并强制归属到指定知识库（B2-B）。
+
+        归属链：chunk.file_id -> file.uuid -> file.collection_id。
+        跨知识库、file 关联无效或 collection_id 不符的 chunk 不会被返回，
+        由调用方按「查询结果 ∩ 请求 chunk_ids」构建上下文。
+
         :param chunk_ids: 要查询的 Chunk ID 列表
-        :return: 查询到的 Chunk 对象列表
+        :param collection_id: 已授权知识库的 ID
+        :return: 归属该知识库的 Chunk 对象列表
         """
         if not chunk_ids:
             return []
 
-        stmt = select(Chunk).where(Chunk.uuid.in_(chunk_ids))
+        stmt = (
+            select(Chunk)
+            .join(File, File.uuid == Chunk.file_id)
+            .where(Chunk.uuid.in_(chunk_ids), File.collection_id == collection_id)
+        )
         result = await self.db.execute(stmt)
         return result.scalars().all()
+
+    @handle_db_exceptions
+    async def get_collection_id_by_chunk_uuid(self, chunk_uuid: UUID):
+        """
+        查询 chunk 所属知识库（B2-B，引用接口用）。
+
+        归属链：chunk.file_id -> file.uuid -> file.collection_id。
+        chunk 不存在或 file 关联无效时返回 None，调用方统一按拒绝处理。
+
+        :param chunk_uuid: Chunk UUID
+        :return: 所属 collection_id，或 None
+        """
+        stmt = (
+            select(File.collection_id)
+            .join(Chunk, Chunk.file_id == File.uuid)
+            .where(Chunk.uuid == chunk_uuid)
+        )
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    @handle_db_exceptions
+    async def get_collection_id_by_file_uuid(self, file_uuid: UUID):
+        """
+        查询 file 所属知识库（B3-B3，切分列表授权用）。
+
+        file 不存在时返回 None，调用方统一按拒绝处理。
+        参数绑定，不信任客户端提交的 collection_id。
+
+        :param file_uuid: File UUID
+        :return: 所属 collection_id，或 None
+        """
+        stmt = select(File.collection_id).where(File.uuid == file_uuid)
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
     
     @handle_db_exceptions
     async def delete_chunks_by_file_id(self, file_id: UUID):

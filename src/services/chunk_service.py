@@ -29,8 +29,9 @@ class ChunkService(BaseService):
             ) for chunk in chunks
         ]
     
-    async def get_chunks_by_ids(self, chunk_ids: list[UUID]):
-        chunks = await self.dao.get_chunks_by_ids(chunk_ids)
+    async def get_chunks_by_ids_in_collection(self, chunk_ids: list[UUID], collection_id):
+        """按 chunk_id 列表取正文，并强制 chunk -> file -> collection 归属到指定知识库（B2-B）。"""
+        chunks = await self.dao.get_chunks_by_ids_in_collection(chunk_ids, collection_id)
         return [
             ChunkDTO(
                 uuid=chunk.uuid,
@@ -42,6 +43,14 @@ class ChunkService(BaseService):
                 create_time=chunk.create_time
             ) for chunk in chunks
         ]
+
+    async def get_collection_id_by_chunk_uuid(self, chunk_uuid: UUID):
+        """查询 chunk 所属知识库（B2-B，引用接口授权用）。chunk 不存在或归属无效返回 None。"""
+        return await self.dao.get_collection_id_by_chunk_uuid(chunk_uuid)
+
+    async def get_collection_id_by_file_uuid(self, file_uuid: UUID):
+        """查询 file 所属知识库（B3-B3，切分列表授权用）。file 不存在返回 None。"""
+        return await self.dao.get_collection_id_by_file_uuid(file_uuid)
 
     async def query_embedding_chunks(self):
         results = await self.dao.query_embedding_chunks()
