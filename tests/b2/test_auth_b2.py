@@ -18,6 +18,7 @@ F chat 边界：B2-B 起 member 开放 POST /chat/（未授权知识库的 403 �
 """
 import asyncio
 import json
+import os
 import sys
 import time
 import urllib.parse
@@ -37,6 +38,11 @@ from src.models.user import User
 TEMP_DIS_MEMBER = "b2_disabled_member"
 TEMP_DIS_ADMIN = "b2_disabled_admin"
 TEMP_PW = "b2_dis_pw"
+
+# 真实 admin/member 的登录密码从环境变量读取（Push 前安全修复 A）：
+# 测试文件不含任何真实凭据；未设置时测试明确失败并提示配置方法。
+ADMIN_PW = os.getenv("TEST_ADMIN_PASSWORD", "")
+MEMBER_PW = os.getenv("TEST_MEMBER_PASSWORD", "")
 
 results = []
 
@@ -100,6 +106,12 @@ def sync_cleanup(url: str):
 
 
 async def run_api(admin_id: str, member_id: str):
+    if not ADMIN_PW or not MEMBER_PW:
+        print("[STOP] 未设置 TEST_ADMIN_PASSWORD / TEST_MEMBER_PASSWORD 环境变量")
+        print("  本地运行方式（值不写入任何文件、不会被打印）：")
+        print("  export TEST_ADMIN_PASSWORD=<admin密码> && export TEST_MEMBER_PASSWORD=<member密码>")
+        sys.exit(2)
+
     import httpx2
     import jwt
     import src.core.auth_config as auth_config
@@ -128,12 +140,12 @@ async def run_api(admin_id: str, member_id: str):
     async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
 
         # ===== A 登录认证 =====
-        r = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
+        r = await client.post("/api/v1/auth/login", json={"username": "admin", "password": ADMIN_PW})
         data = r.json().get("data") or {}
         check(f"A1 正常 admin 登录 200 且签发 token (实际 {r.status_code})",
               r.status_code == 200 and bool(data.get("token")))
 
-        r = await client.post("/api/v1/auth/login", json={"username": "member", "password": "member123"})
+        r = await client.post("/api/v1/auth/login", json={"username": "member", "password": MEMBER_PW})
         data = r.json().get("data") or {}
         check(f"A2 正常 member 登录 200 且签发 token (实际 {r.status_code})",
               r.status_code == 200 and bool(data.get("token")))
@@ -147,7 +159,7 @@ async def run_api(admin_id: str, member_id: str):
         r = await client.post("/api/v1/auth/login", json={"username": TEMP_DIS_MEMBER, "password": TEMP_PW})
         check(f"A5 停用用户登录 401（密码正确也不签发）(实际 {r.status_code})", r.status_code == 401)
 
-        r = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
+        r = await client.post("/api/v1/auth/login", json={"username": "admin", "password": ADMIN_PW})
         user_dict = (r.json().get("data") or {}).get("user") or {}
         check("A6 登录响应不含密码哈希（user 只有 id/name/role）",
               set(user_dict.keys()) == {"id", "name", "role"})

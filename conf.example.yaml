@@ -7,5 +7,5 @@
 db:
   # 需要 PostgreSQL + pgvector
   url: $PG_DATABASE_URL
-  # 直接写死的例子：
-  # url: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/langchat
+  # 直接写死的例子（密码是占位符，不指向任何真实口令）：
+  # url: postgresql+psycopg://postgres:CHANGE_ME@127.0.0.1:5432/langchat

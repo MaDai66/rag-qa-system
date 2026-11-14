@@ -9,6 +9,26 @@ logger = get_logger(__name__)
 
 _db_url: str = None
 
+
+def _mask_db_url(url: str) -> str:
+    """脱敏连接串：保留 scheme/用户名/主机/端口/库名，密码替换为 ***。
+
+    解析失败时返回占位字符串，绝不返回可能含口令的原始串。
+    """
+    import urllib.parse as _up
+    try:
+        parsed = _up.urlparse(url)
+    except Exception:
+        return "<无法解析的连接串>"
+    if parsed.password is None:
+        return url
+    host = parsed.hostname or ""
+    netloc = f"{parsed.username or ''}:***@{host}"
+    if parsed.port:
+        netloc += f":{parsed.port}"
+    return _up.urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
+
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     db = None
     try:
@@ -35,7 +55,9 @@ def get_db_conn_url() -> str:
         str((Path(__file__).parent.parent.parent / "conf.yaml").resolve())
     )
     url = conf["db"]["url"]
-    logger.info(f"db url: {url}")
+    # 脱敏日志（Push 前安全修复 A）：只保留 scheme/主机/端口/库名用于排障，
+    # 密码一律 ***，绝不把真实口令写进日志。
+    logger.info(f"db url: {_mask_db_url(url)}")
     return url
 
 # 添加导入
