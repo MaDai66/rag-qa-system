@@ -48,15 +48,20 @@ class EmbeddingSearch(ISearch):
                 template_path = os.path.join( "embedding_search.sql.j2")
                 template = jieba_env.get_template(template_path)
 
-                sql = template.render(collection_id=collection_id,
-                                    top_n=top_n,
-                                    query_embedding=query_embedding,
-                                    vector_score_threshold=vector_score_threshold)
+                # 值一律走 execute 参数绑定，模板里只剩 :param 占位符，
+                # collection_id / 向量在 SQL 内显式 cast（psycopg3 不会把 text 参数隐式转 uuid/vector）
+                sql = template.render()
+                params = {
+                    "collection_id": str(collection_id),
+                    "query_embedding": str(query_embedding),
+                    "top_n": int(top_n),
+                    "vector_score_threshold": float(vector_score_threshold),
+                }
 
                 logger.info(f"向量检索sql:{sql}")
 
                 async for session in get_db():
-                    result = await session.execute(text(sql))
+                    result = await session.execute(text(sql), params)
 
                 # 获取列名
                 columns = result.keys()
@@ -97,13 +102,17 @@ class FullTextSearch(ISearch):
                 template_path = os.path.join( "fulltext_search.sql.j2")
                 template = jieba_env.get_template(template_path)
 
-                sql = template.render(collection_id=collection_id,
-                                    query = to_query(query_text),
-                                    top_n=top_n,
-                                    full_score_threshold=full_score_threshold)
+                # 值一律走 execute 参数绑定，模板里只剩 :param 占位符
+                sql = template.render()
+                params = {
+                    "collection_id": str(collection_id),
+                    "query": to_query(query_text),
+                    "top_n": int(top_n),
+                    "full_score_threshold": float(full_score_threshold),
+                }
                 logger.info(f"全文检索SQL: {sql}")
                 async for session in get_db():
-                    result = await session.execute(text(sql))
+                    result = await session.execute(text(sql), params)
 
                 # 获取列名
                 columns = result.keys()

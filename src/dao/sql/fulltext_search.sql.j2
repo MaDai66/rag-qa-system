@@ -4,11 +4,11 @@ FROM
 (
     SELECT 
         chunk_id,
-        ts_rank(embedding.search_vector, to_tsquery('{{query}}'), 32) AS similarity
-    FROM embedding 
-    WHERE collection_id = '{{collection_id}}'
-      AND to_tsquery('{{query}}') @@ search_vector
+        ts_rank(embedding.search_vector, to_tsquery(:query), 32) AS similarity
+    FROM embedding
+    WHERE collection_id = CAST(:collection_id AS uuid)
+      AND to_tsquery(:query) @@ search_vector
 )
-WHERE similarity > {{full_score_threshold}}
+WHERE similarity > :full_score_threshold
 ORDER BY similarity DESC
-LIMIT {{top_n}};
+LIMIT :top_n;

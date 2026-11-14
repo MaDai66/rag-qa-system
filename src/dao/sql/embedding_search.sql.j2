@@ -4,10 +4,10 @@ FROM
 	(
 	SELECT 
 		chunk_id, 
-		( embedding.embedding_vector <=> '{{query_embedding}}' )  AS similarity 
-		FROM embedding 
-		WHERE collection_id='{{collection_id}}'
+		( embedding.embedding_vector <=> CAST(:query_embedding AS vector) )  AS similarity
+		FROM embedding
+		WHERE collection_id = CAST(:collection_id AS uuid)
 	)
-WHERE similarity <= {{vector_score_threshold}}
+WHERE similarity <= :vector_score_threshold
 ORDER BY similarity asc
-LIMIT {{top_n}};
+LIMIT :top_n;
