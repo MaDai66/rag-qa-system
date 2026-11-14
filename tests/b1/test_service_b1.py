@@ -5,7 +5,7 @@
 - 不打印任何真实姓名/密码/正文/密钥；admin 账号只取 id 做布尔断言。
 - 输出行全部为 [PASS]/[FAIL] + 简短名称。
 
-运行：/c/Users/sk/Desktop/我的资源/rag系统/LANGCHAIN-CODING/.venv/python.exe tests/b1/test_service_b1.py
+运行：<项目虚拟环境 python.exe> tests/b1/test_service_b1.py
 """
 import asyncio
 import sys

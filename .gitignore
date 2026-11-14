@@ -81,3 +81,10 @@ logs/
 .pytest_cache/
 eval/local_paths.py
 !conf.example.yaml
+
+# Local database backups and temporary dumps
+backups/
+*.dump
+
+# Local erssk temporary data
+erssk*
