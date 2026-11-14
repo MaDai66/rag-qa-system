@@ -45,9 +45,16 @@ ROOT = HERE.parent                                  # 仓库根目录（langchat
 RESULTS = HERE / "results"
 
 BASE_URL = os.getenv("EVAL_BASE_URL", "http://127.0.0.1:8000")
-TEST_USER_ID = os.getenv("EVAL_USER_ID", "11111111-1111-1111-1111-111111111111")
+# 登录改造后，身份只从 token 取：聊天 / 清历史 / 读历史三处用同一个 EVAL_TOKEN，
+# 不再自报 user_id。token 从 POST /auth/login 拿（先 set_password 配好账号）。
+EVAL_TOKEN = os.getenv("EVAL_TOKEN", "")
 DEFAULT_COLLECTION = os.getenv("EVAL_COLLECTION_ID",
                                "426c2b35-c94e-11f1-96c8-2c981197eb9e")
+
+
+def _auth_headers() -> dict:
+    """EVAL_TOKEN 设了就带 Authorization，没设后端会 401，所有题都会挂。"""
+    return {"Authorization": f"Bearer {EVAL_TOKEN}"} if EVAL_TOKEN else {}
 
 # 本机模型权重路径优先顺序：环境变量 → eval/local_paths.py（已 gitignore）→ HuggingFace 仓库名
 try:
@@ -69,8 +76,37 @@ REFUSAL_MARKERS = [
 # 采集
 # --------------------------------------------------------------------------
 
+# 配置输出白名单：只有这些键能进终端打印和结果文件。
+# 白名单以外的键（auth_secret、deepseek_api_key、prompt_* 等）不查库、不打印、不落盘。
+SAFE_CONFIG_KEYS = frozenset({
+    "search_mode", "top_n", "threshold_vector", "threshold_fulltext",
+    "rrf_enabled", "rerank_enabled", "rerank_candidates",
+    "keep_retrieval_order", "temperature", "llm_model",
+    "embeddings_path", "rerank_model_path",
+})
+
+
+def _filter_config(cfg: dict) -> dict:
+    """按白名单递归过滤配置字典：任何一层不在白名单里的键一律丢弃。
+    dict 逐键按白名单过滤；list 逐元素下探（元素是 dict 时过滤其键，是 list 时继续递归），标量原样保留。"""
+
+    def _clean(v):
+        if isinstance(v, dict):
+            return _filter_config(v)
+        if isinstance(v, list):
+            return [_clean(x) for x in v]
+        return v
+
+    out = {}
+    for k, v in cfg.items():
+        if k not in SAFE_CONFIG_KEYS:
+            continue
+        out[k] = _clean(v)
+    return out
+
+
 def read_config():
-    """尽力记录这次跑的是哪套检索配置。取不到就标 unknown，不影响评测。"""
+    """只记录白名单内的检索配置。取不到就标错误类型，不影响评测。"""
     try:
         import psycopg
         import yaml
@@ -78,11 +114,16 @@ def read_config():
         conf = yaml.safe_load((ROOT / "conf.yaml").read_text(encoding="utf-8"))
         url = conf["db"]["url"].replace("+psycopg", "").replace("+asyncpg", "")
         with psycopg.connect(url) as conn, conn.cursor() as cur:
-            cur.execute("SELECT key, value FROM data_dictionary WHERE key <> 'deepseek_api_key' "
-                        "AND key NOT LIKE 'prompt%' ORDER BY key")
-            return dict(cur.fetchall())
+            cur.execute(
+                "SELECT key, value FROM data_dictionary WHERE key = ANY(%s) ORDER BY key",
+                (sorted(SAFE_CONFIG_KEYS),),
+            )
+            config = dict(cur.fetchall())
+        # 代码层兜底：库里数据即使混入别的键，也只放行白名单（含嵌套层）
+        return _filter_config(config)
     except Exception as exc:                                     # noqa: BLE001
-        return {"_error": f"{type(exc).__name__}: {exc}"}
+        # 异常消息可能携带连接串等敏感内容，只记类型名
+        return {"_error": type(exc).__name__}
 
 
 def collect(tag: str, collection_id: str, limit: int | None, only: str | None):
@@ -95,16 +136,18 @@ def collect(tag: str, collection_id: str, limit: int | None, only: str | None):
 
     config = read_config()
     print(f"采集 {len(items)} 题 → tag={tag}")
-    print(f"当前检索配置：{config}\n")
+    print(f"当前检索配置：{config}")
+    if not EVAL_TOKEN:
+        print("警告：EVAL_TOKEN 未设置，接口会全部 401（先登录拿 token 再跑）\n")
 
     records, t_start = [], time.time()
     for i, it in enumerate(items, 1):
         # 关键：每题之前清空聊天历史。
-        # chain 是 RunnableWithMessageHistory，session_id 就是 user_id ——
+        # chain 是 RunnableWithMessageHistory，session_id 就是 token 里的用户 id ——
         # 不清的话第 20 题的上下文里躺着前 19 题的问答，等于给模型开卷提示，分数全虚高。
         try:
             requests.post(f"{BASE_URL}/api/v1/chat/clear-history",
-                          params={"user_id": TEST_USER_ID}, timeout=30)
+                          headers=_auth_headers(), timeout=30)
         except Exception as exc:                                 # noqa: BLE001
             print(f"  [warn] 清历史失败：{exc}")
 
@@ -112,8 +155,8 @@ def collect(tag: str, collection_id: str, limit: int | None, only: str | None):
         try:
             resp = requests.post(
                 f"{BASE_URL}/api/v1/chat/",
-                json={"user_id": TEST_USER_ID, "message": it["user_input"],
-                      "collection_id": collection_id},
+                json={"message": it["user_input"], "collection_id": collection_id},
+                headers=_auth_headers(),
                 timeout=300,
             )
             resp.raise_for_status()

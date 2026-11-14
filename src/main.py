@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from src.api import router
+from src.core.auth_config import init_secret
 from src.core.exception_handler import register_exception_handlers
 from src.core.embedding_manager import initialize_embeddings
 from src.utils.logger import get_logger
@@ -19,6 +20,10 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Failed to initialize embeddings: {e}")
         raise
+
+    # 认证密钥：从 data_dictionary 加载，没有就生成落库
+    await init_secret()
+    logger.info("Auth secret initialized")
 
     # 启动时创建后台任务
     task = asyncio.create_task(scheduled_job())

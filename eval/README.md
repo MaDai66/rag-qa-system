@@ -51,7 +51,7 @@ python eval/a5_eval.py collect --tag smoke --limit 3   # 冒烟
 2. **两个 collection 是数据库里的数据，不是文件。**
    现在还在：`RAG测试库`（`426c2b35…`，83 条，baseline）、`智能分块对照`（`6df40759…`，72 条，rechunk/combo）。
    **删 Docker volume / 重建容器就没了** —— 尤其 `智能分块对照` 是 `rechunk` 和 `combo` 两组数据的**唯一来源**，
-   丢了只能重新入库（走 `partition_handler.py` 里 `SMART_CHUNKING=True`）。
+   丢了只能重新入库（切分规格现在是 `src/handler/vector/chunk_policy.py` 一处）。
 3. **`MANUAL_LONG_ANSWERED`（`a8_compare.py`）是按 `(tag, 题号)` 硬编码的人工判定。**
    跑新 tag 时若出现**长的**拒答式答案，脚本会打 `[warn] 未登记` —— 那是**要你读原文后补登记**，不是 bug。
    （现在登记了 3 条：`rerank_strict/F14`、`combo/C05`、`rerank_strict/C03`。见坑 12。）
@@ -100,9 +100,13 @@ python eval/a8_compare.py baseline baseline_repeat baseline_run2 改动前 改�
 
 ### 为什么每题之前要清聊天历史
 
-chain 是 `RunnableWithMessageHistory`，`session_id` 就是 `user_id`。
+chain 是 `RunnableWithMessageHistory`，`session_id` 就是 **token 里的用户 id**。
 不清的话第 20 题的上下文里躺着前 19 题的问答，**等于给模型开卷提示，分数全虚高**。
 采集前逐题调 `/api/v1/chat/clear-history`。
+
+登录改造后，身份只从 token 取：设 `EVAL_TOKEN`（`POST /auth/login` 返回），
+聊天 / 清历史 / 读历史三处用同一个 token，请求体里不再有 `user_id`。
+没设 token 时所有题都会 401。
 
 ### 为什么拒答型不参与任何 RAGAS 指标
 
@@ -491,6 +495,10 @@ separators=["\n\n", "\n", "。", "！", "？", "；", "，", "、", " ", ""]
 
 代码在 `langchat/src/handler/vector/partition_handler.py`，`SMART_CHUNKING = True` 开关式
 （置 `False` 逐字回到原始行为），配套 `MIN_CHUNK_CHARS = 120`。
+
+> 2026-11-10 更新：这个开关已经拆掉，两处改动连同表格解析合并进
+> `src/handler/vector/chunk_policy.py`，参数只剩一份（上限 700 / 下限 120 / 重叠 50），
+> 所有文件类型走同一个 `enforce_bounds`。上面记的是当日 A/B 的原始配置，保留原样。
 做法是**新建 collection 重新入库**，原 collection 一字不动 —— 两组语料并存才好对照。
 
 | | 原分块（baseline 语料） | 新分块（`智能分块对照`） |

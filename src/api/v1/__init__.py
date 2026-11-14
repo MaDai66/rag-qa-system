@@ -4,6 +4,8 @@ from src.api.v1.chat import router as chat_router
 from src.api.v1.files import router as files_router
 from src.api.v1.chunks import router as chunks_router
 from src.api.v1.collections import router as collections_router
+from src.api.v1.auth import router as auth_router
+from src.api.v1.grants import router as grants_router
 
 __all__ = [
     "dicts_router",
@@ -12,4 +14,6 @@ __all__ = [
     "files_router",
     "chunks_router",
     "collections_router",
+    "auth_router",
+    "grants_router",
 ]

@@ -1,6 +1,8 @@
 import logging
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.core.api_contract import APIContract
 from src.core.response_code import ResponseCode
@@ -20,6 +22,15 @@ def handle_db_exceptions(func):
     return wrapper
 
 def register_exception_handlers(app: FastAPI):
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        # 401/403 也包成 APIContract 形状。不包的话默认是 {"detail": ...}，
+        # 前端 api.js 只读 message 字段，用户只会看到 HTTP 401 Unauthorized。
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=APIContract.error(exc.status_code, exc.detail),
+        )
+
     @app.exception_handler(SQLAlchemyError)
     async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
         logger.error(f"SQLAlchemyError: {exc}")

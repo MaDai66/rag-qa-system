@@ -7,6 +7,8 @@ from src.api.v1 import (
     files_router,
     chunks_router,
     collections_router,
+    auth_router,
+    grants_router,
 )
 
 # from api.v2 import (
@@ -25,12 +27,14 @@ router_v1 = APIRouter(
 #     prefix="/v2",
 # )
 
+router_v1.include_router(auth_router)
 router_v1.include_router(dicts_router)
 router_v1.include_router(users_router)
 router_v1.include_router(chat_router)
 router_v1.include_router(files_router)
 router_v1.include_router(chunks_router)
 router_v1.include_router(collections_router)
+router_v1.include_router(grants_router)
 
 
 
