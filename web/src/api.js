@@ -1,4 +1,23 @@
 const BASE = '/api/v1'
+const TOKEN_KEY = 'auth_token'
+
+export function getToken() {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+export function setToken(token) {
+  localStorage.setItem(TOKEN_KEY, token)
+}
+
+export function clearToken() {
+  localStorage.removeItem(TOKEN_KEY)
+}
+
+// 登录态失效（401）时由 App.vue 注册，用来切回登录页
+let onUnauthorized = null
+export function setOnUnauthorized(fn) {
+  onUnauthorized = fn
+}
 
 async function request(path, { method = 'GET', body, query, form } = {}) {
   let url = BASE + path
@@ -10,6 +29,8 @@ async function request(path, { method = 'GET', body, query, form } = {}) {
   }
 
   const init = { method, headers: {} }
+  const token = getToken()
+  if (token) init.headers['Authorization'] = 'Bearer ' + token
   if (form) {
     init.body = form
   } else if (body !== undefined) {
@@ -23,7 +44,26 @@ async function request(path, { method = 'GET', body, query, form } = {}) {
   } catch {
     throw new Error('连不上后端，先确认 python server.py 已经跑起来')
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
+
+  if (res.status === 401) {
+    // token 没了/过期/签名不对：清掉本地 token，切回登录页，报后端给的提示
+    clearToken()
+    if (onUnauthorized) onUnauthorized()
+    let detail = ''
+    try {
+      detail = (await res.json()).message || ''
+    } catch { /* body 不是 JSON 就算了 */ }
+    throw new Error(detail || '登录已过期，请重新登录')
+  }
+
+  if (!res.ok) {
+    // 后端出错时也带 JSON body（message 里是真正的原因），别只报 HTTP 码
+    let detail = ''
+    try {
+      detail = (await res.json()).message || ''
+    } catch { /* body 不是 JSON 就算了 */ }
+    throw new Error(detail || `HTTP ${res.status} ${res.statusText}`)
+  }
 
   const payload = await res.json()
   // 后端的错误也走 HTTP 200，靠 status 字段区分
@@ -32,9 +72,13 @@ async function request(path, { method = 'GET', body, query, form } = {}) {
 }
 
 export const api = {
-  listUsers: () => request('/users/'),
+  login: (username, password) =>
+    request('/auth/login', { method: 'POST', body: { username, password } }),
+  me: () => request('/auth/me'),
 
   listCollections: () => request('/collections/'),
+  // B4-A：member 侧栏只取自己 read 授权的知识库（后端裁剪，前端不自行构造）
+  listMyCollections: () => request('/collections/my'),
   createCollection: (name) => request('/collections/', { method: 'POST', body: { name } }),
   deleteCollection: (uuid) => request(`/collections/${uuid}`, { method: 'DELETE' }),
 
@@ -54,12 +98,12 @@ export const api = {
   // 后端收的是裸数组 [{"key":..., "value":...}]，不是包在对象里
   saveDicts: (items) => request('/dicts/batch-upsert', { method: 'POST', body: items }),
 
-  chat: (userId, message, collectionId) =>
+  // 身份在 token 里，聊天相关接口不再传 user_id
+  chat: (message, collectionId) =>
     request('/chat/', {
       method: 'POST',
-      body: { user_id: userId, message, collection_id: collectionId || '' },
+      body: { message, collection_id: collectionId || '' },
     }),
-  history: (userId) => request('/chat/history', { method: 'POST', query: { user_id: userId } }),
-  clearHistory: (userId) =>
-    request('/chat/clear-history', { method: 'POST', query: { user_id: userId } }),
+  history: () => request('/chat/history', { method: 'POST' }),
+  clearHistory: () => request('/chat/clear-history', { method: 'POST' }),
 }

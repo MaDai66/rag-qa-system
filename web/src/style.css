@@ -171,38 +171,30 @@ button {
   font-size: 13px;
 }
 
-.user-pick {
+.user-box {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  color: var(--ink-2);
+  gap: 5px;
   padding: 0 4px;
 }
 
-.user-pick select {
-  width: 100%;
-  padding: 5px 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg);
-}
-
-.hint {
+.user-box-label {
   font-size: 12px;
   color: var(--ink-3);
-  padding: 8px 4px;
-  line-height: 1.7;
 }
 
-.hint code {
-  display: block;
-  margin-top: 4px;
-  padding: 6px;
+.user-box strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.role-chip {
+  align-self: flex-start;
+  font-size: 11px;
+  color: var(--ink-2);
   background: #eef1f4;
   border-radius: 4px;
-  font-size: 11px;
-  word-break: break-all;
-  color: var(--ink-2);
+  padding: 1px 6px;
 }
 
 /* 主区 */
@@ -641,6 +633,42 @@ button {
   background: #f2f7fd;
 }
 
+/* 上传后的质量报告 */
+.report {
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  background: var(--bg-soft);
+  font-size: 13px;
+}
+
+.report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--ink-2);
+  font-weight: 500;
+  margin-bottom: 6px;
+}
+
+.report-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.report-name {
+  min-width: 180px;
+  color: var(--ink);
+}
+
+.report .warn {
+  color: var(--danger);
+}
+
 table.files {
   width: 100%;
   border-collapse: collapse;
@@ -811,4 +839,48 @@ table.files td.actions button.danger:hover {
 .muted {
   color: var(--ink-3);
   font-size: 13px;
+}
+
+/* 登录页 */
+.login-wrap {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-soft);
+}
+
+.login-card {
+  width: min(360px, 92vw);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.login-card h1 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0 0 6px;
+  text-align: center;
+}
+
+.login-card input {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  outline: none;
+}
+
+.login-card input:focus {
+  border-color: #a9b6c2;
+}
+
+.login-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
 }

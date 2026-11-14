@@ -1,23 +1,19 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { api } from './api'
+import { api, clearToken, getToken, setToken, setOnUnauthorized } from './api'
 import { toast, notify } from './toast'
 import ChatView from './views/ChatView.vue'
 import DocsView from './views/DocsView.vue'
+import LoginView from './views/LoginView.vue'
 import SettingsDrawer from './views/SettingsDrawer.vue'
-
-// 对话历史用 PostgresChatMessageHistory，session_id 必须是合法 UUID，
-// 普通字符串会在提问时被后端拒绝，所以选之前先挡掉
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const isUuid = (id) => UUID_RE.test(id || '')
 
 const collections = ref([])
 const activeId = ref('')
 const tab = ref(
   new URLSearchParams(window.location.search).get('tab') === 'docs' ? 'docs' : 'chat'
 )
-const users = ref([])
-const userId = ref('')
+// 登录后身份只有一个来源：token。用户不再手动选，聊天永远以当前登录人为准。
+const currentUser = ref(null)
 const creating = ref(false)
 const newName = ref('')
 const nameInput = ref(null)
@@ -29,7 +25,10 @@ const activeCollection = computed(
 
 async function loadCollections() {
   try {
-    collections.value = (await api.listCollections()) || []
+    // B4-A：admin 走全量 /collections/，member 走 /collections/my（只含 read 授权库）。
+    // 列表只信后端返回，前端不自行构造或推测授权知识库。
+    const isAdmin = currentUser.value?.role === 'admin'
+    collections.value = (await (isAdmin ? api.listCollections() : api.listMyCollections())) || []
     if (!collections.value.some((c) => c.uuid === activeId.value)) {
       activeId.value = collections.value[0]?.uuid || ''
     }
@@ -38,15 +37,17 @@ async function loadCollections() {
   }
 }
 
-async function loadUsers() {
-  try {
-    users.value = (await api.listUsers()) || []
-    if (!users.value.some((u) => u.id === userId.value && isUuid(u.id))) {
-      userId.value = users.value.find((u) => isUuid(u.id))?.id || ''
-    }
-  } catch (e) {
-    notify(e.message, 'error')
-  }
+function onLogin(data) {
+  setToken(data.token)
+  currentUser.value = data.user
+  settingsOpen.value = false
+  loadCollections()
+}
+
+function logout() {
+  clearToken()
+  currentUser.value = null
+  activeId.value = ''
 }
 
 function startCreate() {
@@ -86,14 +87,24 @@ function selectCollection(uuid) {
   activeId.value = uuid
 }
 
-onMounted(() => {
-  loadCollections()
-  loadUsers()
+onMounted(async () => {
+  // 任何请求 401 都回到登录页（token 过期 / 被改 / 服务端密钥换了）
+  setOnUnauthorized(() => {
+    currentUser.value = null
+  })
+  if (!getToken()) return
+  try {
+    currentUser.value = await api.me()
+    loadCollections()
+  } catch {
+    // 401 已由 request 清掉 token 并触发 onUnauthorized
+  }
 })
 </script>
 
 <template>
-  <div class="app">
+  <LoginView v-if="!currentUser" @success="onLogin" />
+  <div v-else class="app">
     <aside class="sidebar">
       <div class="brand">知识库</div>
       <div class="section-label">知识库列表</div>
@@ -106,12 +117,20 @@ onMounted(() => {
           @click="selectCollection(c.uuid)"
         >
           <span class="kb-name">{{ c.name }}</span>
-          <button class="icon-btn" title="删除知识库" @click.stop="removeCollection(c)">×</button>
+          <button
+            v-if="currentUser.role === 'admin'"
+            class="icon-btn"
+            title="删除知识库"
+            @click.stop="removeCollection(c)"
+          >×</button>
         </li>
-        <li v-if="!collections.length" class="empty-hint">还没有知识库</li>
+        <li v-if="!collections.length" class="empty-hint">
+          {{ currentUser.role === 'admin' ? '还没有知识库' : '还没有被授权的知识库' }}
+        </li>
       </ul>
 
-      <form v-if="creating" class="new-kb" @submit.prevent="submitNewCollection">
+      <!-- B4-C：知识库新建/删除只对 admin 显示；member 只浏览授权库 -->
+      <form v-if="creating && currentUser.role === 'admin'" class="new-kb" @submit.prevent="submitNewCollection">
         <input
           ref="nameInput"
           v-model="newName"
@@ -120,23 +139,14 @@ onMounted(() => {
           @keydown.esc="creating = false"
         />
       </form>
-      <button v-else class="ghost-btn" @click="startCreate">+ 新建知识库</button>
+      <button v-else-if="currentUser.role === 'admin'" class="ghost-btn" @click="startCreate">+ 新建知识库</button>
 
       <div class="sidebar-foot">
-        <label v-if="users.length" class="user-pick">
-          <span>当前用户</span>
-          <select v-model="userId">
-            <option v-for="u in users" :key="u.id" :value="u.id" :disabled="!isUuid(u.id)">
-              {{ u.name }}<template v-if="!isUuid(u.id)">（id 不是 UUID，用不了）</template>
-            </option>
-          </select>
-        </label>
-        <div v-else class="hint">
-          数据库里没有用户，先在库中插一条，<strong>id 必须是 UUID</strong>：
-          <code
-            >INSERT INTO "user"(id, name) VALUES
-            ('b3f1c2d4-5e6a-4b7c-8d9e-0f1a2b3c4d5e', '刘洋');</code
-          >
+        <div class="user-box">
+          <span class="user-box-label">当前用户</span>
+          <strong>{{ currentUser.name }}</strong>
+          <span class="role-chip">{{ currentUser.role === 'admin' ? '管理员' : '普通成员' }}</span>
+          <button class="ghost-btn" @click="logout">退出登录</button>
         </div>
       </div>
     </aside>
@@ -148,16 +158,27 @@ onMounted(() => {
           <button :class="{ on: tab === 'chat' }" @click="tab = 'chat'">对话</button>
           <button :class="{ on: tab === 'docs' }" @click="tab = 'docs'">文档</button>
         </nav>
-        <button class="settings-btn" @click="settingsOpen = true">设置</button>
+        <button
+          v-if="currentUser.role === 'admin'"
+          class="settings-btn"
+          @click="settingsOpen = true"
+        >
+          设置
+        </button>
       </header>
 
       <ChatView
         v-if="tab === 'chat'"
-        :key="'chat-' + activeId + '-' + userId"
+        :key="'chat-' + activeId + '-' + currentUser.id"
         :collection-id="activeId"
-        :user-id="userId"
+        :user-id="currentUser.id"
       />
-      <DocsView v-else :key="'docs-' + activeId" :collection-id="activeId" />
+      <DocsView
+        v-else
+        :key="'docs-' + activeId"
+        :collection-id="activeId"
+        :role="currentUser.role"
+      />
     </main>
 
     <SettingsDrawer v-if="settingsOpen" @close="settingsOpen = false" />

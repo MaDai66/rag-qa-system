@@ -48,7 +48,7 @@ function toView(m) {
 async function loadHistory() {
   if (!props.userId) return
   try {
-    const raw = await api.history(props.userId)
+    const raw = await api.history()
     messages.value = (raw || []).map(toView).filter(Boolean)
     scrollToEnd()
   } catch (e) {
@@ -80,7 +80,7 @@ async function send() {
   scrollToEnd()
 
   try {
-    const res = await api.chat(props.userId, text, props.collectionId)
+    const res = await api.chat(text, props.collectionId)
     const content = textOf(res?.content)
     messages.value.push({
       role: 'assistant',
@@ -116,7 +116,7 @@ async function clearHistory() {
   if (!props.userId) return
   if (!confirm('清空这个用户的全部对话记录？')) return
   try {
-    await api.clearHistory(props.userId)
+    await api.clearHistory()
     messages.value = []
   } catch (e) {
     notify(e.message, 'error')

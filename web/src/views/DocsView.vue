@@ -5,17 +5,22 @@ import { notify } from '../toast'
 
 const props = defineProps({
   collectionId: { type: String, default: '' },
+  role: { type: String, default: 'member' },
 })
 
 const files = ref([])
 const loading = ref(false)
 const uploading = ref(false)
 const uploadText = ref('')
+const reports = ref([])
 const dragging = ref(false)
 const fileInput = ref(null)
 const drawer = ref(null)
 
-const canUpload = computed(() => !!props.collectionId && !uploading.value)
+// B4-C：上传/删除只对 admin 开放；member 只浏览授权库文件与切分结果。
+// 前端隐藏只是界面体验，接口权限仍由后端强制。
+const canManage = computed(() => props.role === 'admin')
+const canUpload = computed(() => canManage.value && !!props.collectionId && !uploading.value)
 
 async function load() {
   if (!props.collectionId) {
@@ -52,12 +57,14 @@ async function onDrop(e) {
 async function upload(list) {
   if (!list.length) return
   uploading.value = true
+  reports.value = []
   let ok = 0
   for (let i = 0; i < list.length; i++) {
     uploadText.value = `正在处理 ${i + 1}/${list.length}：${list[i].name}`
     try {
-      await api.uploadFile(list[i], props.collectionId)
+      const data = await api.uploadFile(list[i], props.collectionId)
       ok++
+      if (data?.quality) reports.value.push({ name: list[i].name, q: data.quality })
     } catch (e) {
       notify(`${list[i].name}：${e.message}`, 'error')
     }
@@ -66,6 +73,16 @@ async function upload(list) {
   uploadText.value = ''
   if (ok) notify(`已入库 ${ok} 个文件`, 'success')
   await load()
+}
+
+function piiText(pii) {
+  const hit = Object.entries(pii || {}).filter(([, n]) => n > 0)
+  if (!hit.length) return '未命中手机号 / 邮箱 / 身份证'
+  return hit.map(([k, n]) => `${k} ${n} 块`).join('，')
+}
+
+function piiWarn(pii) {
+  return Object.values(pii || {}).some((n) => n > 0)
 }
 
 async function remove(f) {
@@ -112,12 +129,18 @@ onMounted(load)
             <template v-if="uploading">· {{ uploadText }}</template>
           </span>
           <button class="btn" :disabled="loading" @click="load">刷新</button>
-          <button class="btn btn-primary" :disabled="!canUpload" @click="pick">
+          <button
+            v-if="canManage"
+            class="btn btn-primary"
+            :disabled="!canUpload"
+            @click="pick"
+          >
             {{ uploading ? '处理中' : '上传文件' }}
           </button>
         </div>
 
         <div
+          v-if="canManage"
           class="dropzone"
           :class="{ over: dragging }"
           @click="pick"
@@ -129,6 +152,7 @@ onMounted(load)
         </div>
 
         <input
+          v-if="canManage"
           ref="fileInput"
           type="file"
           multiple
@@ -136,6 +160,25 @@ onMounted(load)
           hidden
           @change="onPick"
         />
+
+        <div v-if="reports.length" class="report">
+          <div class="report-head">
+            <span>本次上传</span>
+            <button class="close-btn" @click="reports = []">×</button>
+          </div>
+          <div v-for="r in reports" :key="r.name" class="report-row">
+            <span class="report-name">{{ r.name }}</span>
+            <span class="muted">
+              {{ r.q.chunks }} 块 · 平均 {{ r.q.avg_chars }} 字 · 最长 {{ r.q.max_chars }} 字
+            </span>
+            <span class="muted">
+              丢弃空白 {{ r.q.blank_dropped }} 段 · 并入过短 {{ r.q.merged_short }} 段<template
+                v-if="r.q.short_chunks"
+              > · 短块 {{ r.q.short_chunks }}</template>
+            </span>
+            <span :class="piiWarn(r.q.pii) ? 'warn' : 'muted'">{{ piiText(r.q.pii) }}</span>
+          </div>
+        </div>
 
         <table v-if="files.length" class="files">
           <thead>
@@ -153,7 +196,7 @@ onMounted(load)
               <td class="muted">{{ shortTime(f.create_time) }}</td>
               <td class="actions">
                 <button @click="viewChunks(f)">切分结果</button>
-                <button class="danger" @click="remove(f)">删除</button>
+                <button v-if="canManage" class="danger" @click="remove(f)">删除</button>
               </td>
             </tr>
           </tbody>
