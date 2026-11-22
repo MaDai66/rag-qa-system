@@ -11,6 +11,10 @@ class ChangePasswordRequest(BaseModel):
     new_password: str
 
 
+class ChangeUsernameRequest(BaseModel):
+    username: str
+
+
 class AuthUserDTO(BaseModel):
     id: str
     name: str

@@ -6,6 +6,7 @@ from src.api.v1.chunks import router as chunks_router
 from src.api.v1.collections import router as collections_router
 from src.api.v1.auth import router as auth_router
 from src.api.v1.grants import router as grants_router
+from src.api.v1.scores import router as scores_router
 
 __all__ = [
     "dicts_router",
@@ -16,4 +17,5 @@ __all__ = [
     "collections_router",
     "auth_router",
     "grants_router",
+    "scores_router",
 ]

@@ -9,6 +9,7 @@ from src.api.v1 import (
     collections_router,
     auth_router,
     grants_router,
+    scores_router,
 )
 
 # from api.v2 import (
@@ -35,6 +36,7 @@ router_v1.include_router(files_router)
 router_v1.include_router(chunks_router)
 router_v1.include_router(collections_router)
 router_v1.include_router(grants_router)
+router_v1.include_router(scores_router)
 
 
 
