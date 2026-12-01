@@ -187,7 +187,7 @@ for f in migrations/000[7-9]_*.sql migrations/001[01]_*.sql; do
   psql "$PG_MIGRATION_URL" -X -v ON_ERROR_STOP=1 -f "$f"
 done
 psql "$PG_MIGRATION_URL" -X -v ON_ERROR_STOP=1 -f scripts/seed_demo_scores.sql
-uv run --no-sync python scripts/set_password.py --user-id langchat_demo_admin --username demo_admin --role admin
+uv run --no-sync python scripts/set_password.py --user-id c0dec0de-0000-4000-8000-000000000901 --username demo_admin --role admin
 ```
 
 启动项目后，用 `demo_admin` 登录即可查询「虚构甲」的演示成绩。通过 Agent 查询还需要按项目配置有效的模型密钥。初始化步骤针对新建演示库，导入合成数据后无需重跑迁移。

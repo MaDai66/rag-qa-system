@@ -13,7 +13,7 @@ BEGIN
 END $$;
 
 INSERT INTO "user" (id, name, role)
-VALUES ('langchat_demo_admin', '合成演示管理员', 'admin');
+VALUES ('c0dec0de-0000-4000-8000-000000000901', '合成演示管理员', 'admin');
 
 INSERT INTO score_students (student_id, student_name, major, grade)
 VALUES ('999999999901', '虚构甲', '演示专业', '2099');
