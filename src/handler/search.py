@@ -13,6 +13,19 @@ from src.utils.ts_vector import to_query
 from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
+
+class SearchUnavailable(Exception):
+    """检索通道不可用。
+
+    channels 记录失败通道，供上层决定「保留单路结果」还是「整次失败」。
+    原始异常只作为 cause 留在服务端日志，不进入用户或模型可见文案。
+    """
+
+    def __init__(self, channels, message: str = ""):
+        self.channels = list(channels)
+        super().__init__(message or f"search unavailable: {','.join(self.channels)}")
+
+
 class SearchMode(StrEnum):
     EMBEDDING = "embedding"
     FULLTEXT = "fulltext"
@@ -72,11 +85,10 @@ class EmbeddingSearch(ISearch):
             else:
                 logger.warning(f"SearchMode与EmbeddingSearch 不配对.")
                 return []
-        except FileNotFoundError:
-            logger.error(f"Error: SQL template file 'embedding_search.sql.j2' not found.")
-        except Exception as e:
-            logger.error(f"Error: {e}")
-        return []
+        except Exception as exc:
+            # 不再吞成空列表：上层需要区分「检索失败」和「确实没命中」
+            logger.exception(f"向量检索失败: {exc}")
+            raise SearchUnavailable([SearchMode.EMBEDDING.value]) from exc
 
     def support(self, search_mode: SearchMode):
         return search_mode == SearchMode.EMBEDDING.value
@@ -123,11 +135,10 @@ class FullTextSearch(ISearch):
             else:
                 logger.warning(f"SearchMode与FullTextSearch 不配对.")
                 return []
-        except FileNotFoundError:
-            logger.error(f"Error: SQL template file 'fulltext_search.sql.j2' not found.")
-        except Exception as e:
-            logger.error(f"Error: {e}")
-        return []
+        except Exception as exc:
+            # 不再吞成空列表：上层需要区分「检索失败」和「确实没命中」
+            logger.exception(f"全文检索失败: {exc}")
+            raise SearchUnavailable([SearchMode.FULLTEXT.value]) from exc
 
     def support(self, search_mode: SearchMode):
         return search_mode == SearchMode.FULLTEXT.value

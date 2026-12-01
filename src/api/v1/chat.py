@@ -7,6 +7,7 @@ from src.core.api_contract import APIContract
 from src.core.security import CurrentUser, get_current_user
 from src.db.pg_db import get_db
 from src.handler.chat_model_handler import ChatModelHandler, CollectionAccessDenied
+from src.handler.search import SearchUnavailable
 from src.handler.user_history_manager import UserHistoryManager
 from src.services.collection_auth import CollectionAuthService
 from src.utils.logger import get_logger
@@ -55,6 +56,10 @@ async def chat_with_user(req: ChatRequest, db: AsyncSession = Depends(get_db),
         # reason 只进服务端日志，客户端统一 403 通用文案。
         logger.warning(f"Handler 授权拒绝: user_id={user.id}, collection_id={req.collection_id}, reason={exc.reason}")
         raise HTTPException(status_code=403, detail="无权访问该知识库") from exc
+    except SearchUnavailable:
+        # 检索通道不可用：不调用模型、不让用户看到「知识库没有资料」的错误结论
+        logger.warning(f"检索服务不可用: user_id={user.id}, collection_id={req.collection_id}")
+        raise HTTPException(status_code=503, detail="知识库检索服务暂时不可用，请稍后重试")
 
     if not response:
         return APIContract.error(500, "Failed to get response from model")

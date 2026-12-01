@@ -748,13 +748,22 @@ class ChatModelHandler:
         return result
     
     
-    async def _retrieve_chunk_ids(self, collection_id, message, search_mode, top_n, 
+    async def _retrieve_chunk_ids(self, collection_id, message, search_mode, top_n,
                              threshold_vector, threshold_fulltext, opts=None):
         """
         根据搜索模式检索相关的chunk IDs
+
+        检索失败不再伪装成空结果：
+        - 单路模式失败 -> SearchUnavailable
+        - 混合模式两路都失败 -> SearchUnavailable
+        - 混合模式一路失败 -> 保留另一路结果并记录降级；两路都没有结果时仍抛错
+        - 未知 search_mode -> SearchUnavailable（配置错误）
         """
+        # 本轮只授权修改本方法，用局部导入避免改动模块顶部 import
+        from src.handler.search import SearchUnavailable
+
         chunk_ids = []
-        
+
         if search_mode == SearchMode.FULLTEXT.value:
             search_result = await search_handler_map[SearchMode.FULLTEXT].handle(
                 collection_id, message, None, top_n, threshold_fulltext, search_mode
@@ -762,37 +771,86 @@ class ChatModelHandler:
             logger.info(f"FULLTEXT search_result: {search_result}")
             if search_result:
                 chunk_ids.extend([item["chunk_id"] for item in search_result])
-                
+
         elif search_mode == SearchMode.EMBEDDING.value:
-            # embeddings = HuggingFaceEmbeddings(model_name=embedding_path)
             # 获取全局 embeddings 实例
-            embeddings_model = get_embeddings()
-            query_embedding = embeddings_model.embed_query(message)
+            try:
+                embeddings_model = get_embeddings()
+                query_embedding = embeddings_model.embed_query(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("EMBEDDING 向量生成失败")
+                raise SearchUnavailable([SearchMode.EMBEDDING.value]) from exc
             search_result = await search_handler_map[SearchMode.EMBEDDING].handle(
                 collection_id, message, query_embedding, top_n, threshold_vector, search_mode
             )
             logger.info(f"EMBEDDING search_result: {search_result}")
             if search_result:
                 chunk_ids.extend([item["chunk_id"] for item in search_result])
-                
+
         elif search_mode == SearchMode.HYBRID.value:
-            # embeddings = HuggingFaceEmbeddings(model_name=embedding_path)
-            embeddings_model = get_embeddings()
-            query_embedding = embeddings_model.embed_query(message)
-            
-            # 并行执行向量搜索和全文搜索
-            search_vector_result, search_fulltext_result = await asyncio.gather(
-                search_handler_map[SearchMode.EMBEDDING].handle(
-                    collection_id, message, query_embedding, top_n, threshold_vector, SearchMode.EMBEDDING.value
-                ),
-                search_handler_map[SearchMode.FULLTEXT].handle(
-                    collection_id, message, None, top_n, threshold_fulltext, SearchMode.FULLTEXT.value
+            query_embedding = None
+            failures = []
+
+            # 向量生成失败（含 embeddings 未初始化）：不执行向量 SQL，但仍然执行全文检索
+            try:
+                embeddings_model = get_embeddings()
+                query_embedding = embeddings_model.embed_query(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("HYBRID 向量生成失败，降级为仅全文检索")
+                failures.append(SearchMode.EMBEDDING.value)
+
+            search_vector_result = []
+            search_fulltext_result = []
+
+            if query_embedding is None:
+                try:
+                    search_fulltext_result = await search_handler_map[SearchMode.FULLTEXT].handle(
+                        collection_id, message, None, top_n, threshold_fulltext, SearchMode.FULLTEXT.value
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("HYBRID 全文检索失败")
+                    failures.append(SearchMode.FULLTEXT.value)
+                    search_fulltext_result = []
+            else:
+                # return_exceptions=True 保留单路成功结果；CancelledError 单独处理，不打成检索失败
+                results = await asyncio.gather(
+                    search_handler_map[SearchMode.EMBEDDING].handle(
+                        collection_id, message, query_embedding, top_n, threshold_vector, SearchMode.EMBEDDING.value
+                    ),
+                    search_handler_map[SearchMode.FULLTEXT].handle(
+                        collection_id, message, None, top_n, threshold_fulltext, SearchMode.FULLTEXT.value
+                    ),
+                    return_exceptions=True,
                 )
-            )
-            
+                for channel, result in zip(
+                    (SearchMode.EMBEDDING.value, SearchMode.FULLTEXT.value), results
+                ):
+                    if isinstance(result, asyncio.CancelledError):
+                        raise result
+                    if isinstance(result, BaseException):
+                        logger.error("HYBRID %s 检索失败: %s", channel, result)
+                        failures.append(channel)
+                        continue
+                    if channel == SearchMode.EMBEDDING.value:
+                        search_vector_result = result or []
+                    else:
+                        search_fulltext_result = result or []
+
+            if failures:
+                logger.warning("检索降级：%s 通道失败，仅使用成功通道的结果", ",".join(failures))
+                # 有通道不可用时，两路都没有结果不能当作「知识库没有资料」
+                if not search_vector_result and not search_fulltext_result:
+                    raise SearchUnavailable(failures)
+
             logger.info(f"HYBRID search_vector_result: {search_vector_result}")
             logger.info(f"HYBRID search_fulltext_result: {search_fulltext_result}")
-            
+
             vector_ids = [item["chunk_id"] for item in (search_vector_result or [])]
             fulltext_ids = [item["chunk_id"] for item in (search_fulltext_result or [])]
 
@@ -802,7 +860,9 @@ class ChatModelHandler:
                             len(vector_ids), len(fulltext_ids), len(chunk_ids))
             else:
                 chunk_ids = vector_ids + fulltext_ids
-        
+        else:
+            raise SearchUnavailable(["config"], f"unknown search_mode={search_mode}")
+
         # 去重
         unique_chunk_ids = list(dict.fromkeys(chunk_ids))
 
