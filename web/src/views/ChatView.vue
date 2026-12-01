@@ -15,13 +15,51 @@ const draft = ref('')
 const sending = ref(false)
 const scroller = ref(null)
 const popup = ref(null)
+// 回答模式：chat = 原有 /chat/，agent = /agent/chat。
+// 切换只影响下一次发送，不清空已有消息，也不改动普通聊天的状态。
+const mode = ref('chat')
 
-const canSend = computed(() => !!props.userId && !!props.collectionId && !sending.value)
+const canSend = computed(() => {
+  if (!props.userId || sending.value) return false
+  // Agent 模式不强制选知识库：没有知识库授权的学生也能问本人成绩
+  return mode.value === 'agent' || !!props.collectionId
+})
+
 const placeholder = computed(() => {
   if (!props.userId) return '先选择一个用户'
+  if (mode.value === 'agent') {
+    return 'Agent 模式：自动选择相关知识库，也可查本人成绩，Enter 发送'
+  }
   if (!props.collectionId) return '先在左侧选择一个知识库'
   return '向当前知识库提问，Enter 发送，Shift + Enter 换行'
 })
+
+const busyText = computed(() => (mode.value === 'agent' ? 'Agent 处理中…' : '检索中…'))
+
+// 只给已知工具配一个中文名，工具名本身仍按后端返回值原样展示
+const TOOL_LABELS = {
+  search_knowledge_base: '知识库检索',
+  get_my_scores: '本人成绩',
+  get_my_gpa_trend: 'GPA 趋势',
+  get_my_ranking_trend: '排名趋势',
+  get_semester_rankings: '学期排名',
+  get_score_stats: '成绩统计',
+}
+
+function toolLabel(name) {
+  return TOOL_LABELS[name] || ''
+}
+
+function formatMs(value) {
+  const ms = Number(value)
+  if (!Number.isFinite(ms)) return ''
+  return ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : Math.round(ms) + 'ms'
+}
+
+function setMode(next) {
+  if (sending.value) return
+  mode.value = next
+}
 
 function textOf(content) {
   if (typeof content === 'string') return content
@@ -38,10 +76,13 @@ function toView(m) {
   const content = textOf(m.content)
   return {
     role,
+    // 历史接口会返回 Agent 的最终问答，但目前不返回回答模式或工具调用记录。
+    mode: 'chat',
     content,
     // 模型的回答是 Markdown，用户输入和报错不是，只给回答解析
     blocks: role === 'assistant' ? parseBlocks(content) : [],
     sources: m.response_metadata?.file_info_list || [],
+    trace: [],
   }
 }
 
@@ -73,23 +114,34 @@ async function send() {
   if (!canSend.value) return
   const text = draft.value.trim()
   if (!text) return
+  // 固定在发送这一刻的模式：请求途中切模式不会改变这次请求的解释
+  const currentMode = mode.value
 
-  messages.value.push({ role: 'user', content: text, blocks: [], sources: [] })
+  messages.value.push({
+    role: 'user', mode: currentMode, content: text, blocks: [], sources: [], trace: [],
+  })
   draft.value = ''
   sending.value = true
   scrollToEnd()
 
   try {
-    const res = await api.chat(text, props.collectionId)
+    const res = currentMode === 'agent'
+      ? await api.agentChat(text)
+      : await api.chat(text, props.collectionId)
     const content = textOf(res?.content)
     messages.value.push({
       role: 'assistant',
+      mode: currentMode,
       content,
       blocks: parseBlocks(content),
       sources: res?.file_info_list || [],
+      trace: currentMode === 'agent' ? (res?.tool_trace || []) : [],
     })
   } catch (e) {
-    messages.value.push({ role: 'error', content: e.message, blocks: [], sources: [] })
+    // 401 已由 api.js 清 token 并切回登录页；403/502/503 直接展示后端 message
+    messages.value.push({
+      role: 'error', mode: currentMode, content: e.message, blocks: [], sources: [], trace: [],
+    })
   } finally {
     sending.value = false
     scrollToEnd()
@@ -137,12 +189,31 @@ onMounted(loadHistory)
 
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
           <div class="msg-label">
-            {{ m.role === 'user' ? '你' : m.role === 'assistant' ? '回答' : '出错了' }}
+            {{ m.role === 'user' ? '你'
+              : m.role === 'assistant' ? (m.mode === 'agent' ? 'Agent' : '回答')
+              : '出错了' }}
           </div>
           <div v-if="m.role === 'assistant'" class="msg-body rich">
             <RichText :blocks="m.blocks" />
           </div>
           <div v-else class="msg-body">{{ m.content }}</div>
+
+          <!-- 工具轨迹只展示后端 tool_trace 的实际内容，不根据回答推测 -->
+          <div v-if="m.role === 'assistant' && m.mode === 'agent'" class="trace">
+            <div class="trace-head">工具调用</div>
+            <div v-if="!m.trace.length" class="trace-empty">本轮没有调用工具</div>
+            <ul v-else class="trace-list">
+              <li v-for="(t, k) in m.trace" :key="k" class="trace-item">
+                <span class="trace-name">{{ t.tool }}</span>
+                <span v-if="toolLabel(t.tool)" class="trace-alias">{{ toolLabel(t.tool) }}</span>
+                <span class="trace-status" :class="t.ok ? 'ok' : 'fail'">
+                  {{ t.ok ? '成功' : '失败' }}
+                </span>
+                <span v-if="formatMs(t.elapsed_ms)" class="trace-ms">{{ formatMs(t.elapsed_ms) }}</span>
+                <span v-if="t.summary" class="trace-summary">{{ t.summary }}</span>
+              </li>
+            </ul>
+          </div>
 
           <div v-if="m.sources.length" class="sources">
             <span class="sources-label">引用</span>
@@ -159,8 +230,8 @@ onMounted(loadHistory)
         </div>
 
         <div v-if="sending" class="msg">
-          <div class="msg-label">回答</div>
-          <div class="msg-body muted">检索中…</div>
+          <div class="msg-label">{{ mode === 'agent' ? 'Agent' : '回答' }}</div>
+          <div class="msg-body muted">{{ busyText }}</div>
         </div>
       </div>
     </div>
@@ -176,6 +247,18 @@ onMounted(loadHistory)
             @keydown="onKeydown"
           ></textarea>
           <div class="composer-bar">
+            <div class="mode-switch" role="group" aria-label="回答模式">
+              <button
+                :class="{ on: mode === 'chat' }"
+                :disabled="sending"
+                @click="setMode('chat')"
+              >普通</button>
+              <button
+                :class="{ on: mode === 'agent' }"
+                :disabled="sending"
+                @click="setMode('agent')"
+              >Agent</button>
+            </div>
             <span class="composer-tip"></span>
             <button class="btn" @click="clearHistory">清空对话</button>
             <button class="btn btn-primary" :disabled="!canSend || !draft.trim()" @click="send">

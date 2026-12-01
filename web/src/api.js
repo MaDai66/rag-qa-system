@@ -162,6 +162,12 @@ export const api = {
       method: 'POST',
       body: { message, collection_id: collectionId || '' },
     }),
+  // Agent 聊天接口：collection_id 可省略，例如只查询成绩时。
+  agentChat: (message, collectionId) =>
+    request('/agent/chat', {
+      method: 'POST',
+      body: { message, collection_id: collectionId || null },
+    }),
   history: () => request('/chat/history', { method: 'POST' }),
   clearHistory: () => request('/chat/clear-history', { method: 'POST' }),
 }
