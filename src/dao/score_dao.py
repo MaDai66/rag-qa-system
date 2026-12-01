@@ -41,6 +41,19 @@ class ScoreDAO:
         return dict(row) if row else None
 
     @handle_db_exceptions
+    async def search_students_by_name(self, student_name: str):
+        """按姓名精确查学生，供跨学生成绩查询定位。
+
+        student_name 没有唯一约束，可能重名；调用方必须处理多条结果，
+        不能默认取第一条。姓名无索引，当前学生规模下顺序扫描可接受。
+        """
+        rows = (await self.db.execute(text(
+            "SELECT student_id, student_name, major, grade, class_name "
+            "FROM score_students WHERE student_name = :name "
+            "ORDER BY student_id LIMIT 50"), {"name": student_name})).mappings().all()
+        return [dict(r) for r in rows]
+
+    @handle_db_exceptions
     async def get_semester(self, semester_code: str):
         row = (await self.db.execute(text(
             "SELECT id, semester_code, semester_name, academic_year, semester_number, "
