@@ -582,6 +582,99 @@ button {
   flex: 1;
 }
 
+/* 普通聊天 / Agent 模式切换 */
+.mode-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  flex: none;
+}
+
+.mode-switch button {
+  border: 0;
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.mode-switch button + button {
+  border-left: 1px solid var(--line);
+}
+
+.mode-switch button.on {
+  background: var(--accent);
+  color: #fff;
+}
+
+.mode-switch button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Agent 工具调用轨迹 */
+.trace {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+  font-size: 12px;
+}
+
+.trace-head {
+  color: var(--ink-3);
+  margin-bottom: 6px;
+}
+
+.trace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.trace-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+}
+
+.trace-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink);
+}
+
+.trace-alias {
+  color: var(--ink-3);
+}
+
+.trace-status {
+  font-size: 11px;
+  border-radius: 3px;
+  padding: 0 5px;
+}
+
+.trace-status.ok {
+  color: #1a7f37;
+  background: #dafbe1;
+}
+
+.trace-status.fail {
+  color: var(--danger);
+  background: #ffebe9;
+}
+
+.trace-ms,
+.trace-summary,
+.trace-empty {
+  color: var(--ink-3);
+}
+
 .placeholder {
   display: flex;
   flex-direction: column;
@@ -893,3 +986,31 @@ table.files td.actions button.danger:hover {
 .access-label { display: block; margin: 10px 0 4px; color: #6b7280; font-size: 13px; }
 .access-select { width: 100%; padding: 7px 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #111827; }
 .access-panel .btn { margin-top: 14px; }
+
+/* S7-B：专业映射审核页 */
+.mapping-inner { padding: 18px 0; }
+.mapping-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 14px; }
+.mapping-title { margin: 0 0 6px; font-size: 17px; }
+.mapping-stats { display: flex; gap: 12px; margin-bottom: 12px; }
+.mapping-stats .stat {
+  flex: 1; border: 1px solid #e4e9f2; border-radius: 8px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 2px; background: #fafbfd;
+}
+.mapping-stats .stat-num { font-size: 20px; font-weight: 700; color: #1f3864; }
+.mapping-stats .stat-num.ok { color: #15803d; }
+.mapping-stats .stat-num.warn { color: #b45309; }
+.mapping-stats .stat-num.bad { color: #b91c1c; }
+.mapping-filters { display: flex; gap: 8px; margin-bottom: 10px; }
+.mapping-filters .chip {
+  border: 1px solid #d1d5db; background: #fff; border-radius: 14px;
+  padding: 3px 12px; cursor: pointer; font-size: 12px; color: #4a5160;
+}
+.mapping-filters .chip.on { background: #1f3864; border-color: #1f3864; color: #fff; }
+.status-tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+.status-tag.pending { background: #fef3c7; color: #b45309; }
+.status-tag.approved { background: #dcfce7; color: #15803d; }
+.status-tag.rejected { background: #fee2e2; color: #b91c1c; }
+.mapping-table td { vertical-align: middle; }
+.mapping-table .ok-btn { color: #15803d; border-color: #bbf7d0; }
+.mapping-modal { width: min(720px, 94vw); }
+.mapping-subtitle { margin: 14px 0 8px; font-size: 14px; color: #1f3864; }

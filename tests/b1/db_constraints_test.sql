@@ -1,7 +1,7 @@
 -- B1 数据库约束测试（只读式：全部临时数据，单事务内执行，最终 ROLLBACK 不落库）
 --
 -- 执行方式（Git Bash）：
---   docker exec -i pg psql -U postgres -d langchat -v ON_ERROR_STOP=1 < tests/b1/db_constraints_test.sql
+--   docker exec -i pg psql -U postgres -d langchat_test -v ON_ERROR_STOP=1 < tests/b1/db_constraints_test.sql
 --
 -- 预期错误都用 DO 块捕获并打 PASS；意外错误会被 ON_ERROR_STOP 拦下导致整脚本失败。
 -- 临时数据：假账号 b1_db_test_user1/2、假知识库 00000000-...-b101/b102/b103。
@@ -9,6 +9,13 @@
 \set ON_ERROR_STOP on
 
 BEGIN;
+
+DO $$
+BEGIN
+    IF current_database() <> 'langchat_test' THEN
+        RAISE EXCEPTION '数据库约束测试只能在 langchat_test 运行';
+    END IF;
+END $$;
 
 INSERT INTO "user" (id, name, username, password_hash, role, status, create_time)
 VALUES ('b1_db_test_user1', 'b1临时账号1', 'b1_db_test_user1', 'b1_fake_hash', 'member', 1, now());

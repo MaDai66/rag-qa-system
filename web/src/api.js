@@ -75,6 +75,11 @@ export const api = {
   login: (username, password) =>
     request('/auth/login', { method: 'POST', body: { username, password } }),
   me: () => request('/auth/me'),
+  changePassword: (oldPassword, newPassword) =>
+    request('/auth/password', {
+      method: 'POST',
+      body: { old_password: oldPassword, new_password: newPassword },
+    }),
 
   listCollections: () => request('/collections/'),
   // B4-A：member 侧栏只取自己 read 授权的知识库（后端裁剪，前端不自行构造）
@@ -94,6 +99,51 @@ export const api = {
   listChunks: (fileId) => request(`/chunks/file/${fileId}`),
   getChunk: (chunkId) => request(`/chunks/chunk/${chunkId}`),
 
+  // S7-B：成绩专业映射（列表/详情需成绩查询权限，审核需管理员）
+  listMajorMappings: (status) =>
+    request('/scores/major-mappings', { query: { status } }),
+  getMajorMapping: (id) => request(`/scores/major-mappings/${id}`),
+  reviewMajorMapping: (id, payload) =>
+    request(`/scores/major-mappings/${id}`, { method: 'PATCH', body: payload }),
+
+  // S6-A：管理员成绩权限管理（全部 require_db_admin，以后端返回为准）
+  createStudentAccount: (studentId) =>
+    request('/users/students', { method: 'POST', body: { student_id: studentId } }),
+  getScorePermissionCatalog: () => request('/scores/permissions/catalog'),
+  listScorePermissionUsers: ({ query, limit, offset } = {}) =>
+    request('/scores/permissions/users', { query: { query, limit, offset } }),
+  getScorePermissionUser: (userId) =>
+    request(`/scores/permissions/users/${encodeURIComponent(userId)}`),
+  grantScorePermission: (userId, permission, reason) =>
+    request(`/scores/permissions/users/${encodeURIComponent(userId)}/grant`, {
+      method: 'POST',
+      body: reason ? { permission, reason } : { permission },
+    }),
+  revokeScorePermission: (userId, permission, reason) =>
+    request(`/scores/permissions/users/${encodeURIComponent(userId)}/revoke`, {
+      method: 'POST',
+      body: reason ? { permission, reason } : { permission },
+    }),
+  listScorePermissionAudit: ({ userId, limit, offset } = {}) =>
+    request('/scores/permissions/audit', { query: { user_id: userId, limit, offset } }),
+
+  // S6-B：学生个人成绩中心（路径与字段以 src/api/v1/scores.py 为准）
+  listSemesters: () => request('/scores/semesters'),
+  getStudentProfile: (sid) =>
+    request(`/scores/student/${encodeURIComponent(sid)}`),
+  getStudentSemester: (sid, semesterCode) =>
+    request(`/scores/student/${encodeURIComponent(sid)}/semester/${encodeURIComponent(semesterCode)}`),
+  getGpaTrend: (sid) =>
+    request(`/scores/student/${encodeURIComponent(sid)}/gpa-trend`),
+  getRankingTrend: (sid) =>
+    request(`/scores/student/${encodeURIComponent(sid)}/ranking-trend`),
+  getStudentMetrics: (sid, fields) =>
+    request(`/scores/student/${encodeURIComponent(sid)}/metrics`, {
+      query: { metrics: fields.join(',') },
+    }),
+  getScholarships: (sid) =>
+    request(`/scores/student/${encodeURIComponent(sid)}/scholarships`),
+
   // B5：授权管理（后端 grants 接口，全部 require_db_admin，权限以后端为准）
   listUsers: () => request('/users/'),
   listCollectionGrants: (collectionId) => request(`/grants/collection/${collectionId}`),
@@ -111,6 +161,12 @@ export const api = {
     request('/chat/', {
       method: 'POST',
       body: { message, collection_id: collectionId || '' },
+    }),
+  // Agent 聊天接口：collection_id 可省略，例如只查询成绩时。
+  agentChat: (message, collectionId) =>
+    request('/agent/chat', {
+      method: 'POST',
+      body: { message, collection_id: collectionId || null },
     }),
   history: () => request('/chat/history', { method: 'POST' }),
   clearHistory: () => request('/chat/clear-history', { method: 'POST' }),

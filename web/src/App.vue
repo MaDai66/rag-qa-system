@@ -7,6 +7,10 @@ import DocsView from './views/DocsView.vue'
 import LoginView from './views/LoginView.vue'
 import SettingsDrawer from './views/SettingsDrawer.vue'
 import AccessManagement from './views/AccessManagement.vue'
+import ScoreMajorMapping from './views/ScoreMajorMapping.vue'
+import ScorePermissions from './views/ScorePermissions.vue'
+import ScoreCenter from './views/ScoreCenter.vue'
+import FirstLoginPassword from './views/FirstLoginPassword.vue'
 
 const collections = ref([])
 const activeId = ref('')
@@ -16,16 +20,37 @@ const tab = ref(
 // B5：授权管理页签只对 admin 渲染；member 即使手动改 URL 也不会得到入口，
 // 且后端 grants 接口 require_db_admin 兜底。
 const TAB_ACCESS = 'access'
+const TAB_MAP = 'mappings'
+const TAB_SCORE_PERMS = 'score-perms'
+const TAB_SCORE_CENTER = 'score-center'
 // 登录后身份只有一个来源：token。用户不再手动选，聊天永远以当前登录人为准。
 const currentUser = ref(null)
+const mustChangePassword = ref(false)
 const creating = ref(false)
 const newName = ref('')
 const nameInput = ref(null)
 const settingsOpen = ref(false)
-
 const activeCollection = computed(
   () => collections.value.find((c) => c.uuid === activeId.value) || null
 )
+
+// 成绩权限由 /auth/login 和 /auth/me 的 score_permissions 返回；
+// 这里只做入口展示判断，所有数据接口仍由后端 RBAC 逐次校验。
+const scorePermissions = computed(() => (
+  Array.isArray(currentUser.value?.score_permissions)
+    ? currentUser.value.score_permissions
+    : []
+))
+// 任意成绩权限：控制“映射管理”入口；admin 恒为 true。
+const scoreAccess = computed(() => (
+  currentUser.value?.role === 'admin' || scorePermissions.value.length > 0
+))
+// 个人成绩中心：必须是 member、已绑定学号，且拥有 score:personal。
+const personalScoreAccess = computed(() => (
+  currentUser.value?.role === 'member'
+  && Boolean(currentUser.value?.bound_student_id)
+  && scorePermissions.value.includes('score:personal')
+))
 
 async function loadCollections() {
   try {
@@ -43,15 +68,45 @@ async function loadCollections() {
 
 function onLogin(data) {
   setToken(data.token)
-  currentUser.value = data.user
+  currentUser.value = {
+    ...data.user,
+    must_change_password: data.must_change_password === true,
+    bound_student_id: data.bound_student_id || '',
+    score_permissions: Array.isArray(data.score_permissions) ? data.score_permissions : [],
+  }
+  mustChangePassword.value = data.must_change_password === true
   settingsOpen.value = false
+  // 每次登录都回到对话页，避免沿用上一个账号的管理页签。
+  tab.value = 'chat'
+  // 首次登录未改密：不加载知识库，只显示强制改密界面
+  if (mustChangePassword.value) return
   loadCollections()
+}
+
+async function onPasswordChanged() {
+  try {
+    // 以后端 /auth/me 的最新状态为准，不能由前端自行把标记设为 false
+    const me = await api.me()
+    currentUser.value = me
+    mustChangePassword.value = me.must_change_password === true
+    if (mustChangePassword.value) {
+      notify('后端仍要求修改密码，请重试', 'error')
+      return
+    }
+    tab.value = 'chat'
+    loadCollections()
+  } catch (e) {
+    notify(e.message, 'error')
+  }
 }
 
 function logout() {
   clearToken()
   currentUser.value = null
+  mustChangePassword.value = false
   activeId.value = ''
+  // 退出时重置页签，防止下一个登录账号挂载上一个账号的管理页面。
+  tab.value = 'chat'
 }
 
 function startCreate() {
@@ -98,7 +153,10 @@ onMounted(async () => {
   })
   if (!getToken()) return
   try {
-    currentUser.value = await api.me()
+    const me = await api.me()
+    currentUser.value = me
+    mustChangePassword.value = me.must_change_password === true
+    if (mustChangePassword.value) return
     loadCollections()
   } catch {
     // 401 已由 request 清掉 token 并触发 onUnauthorized
@@ -108,6 +166,11 @@ onMounted(async () => {
 
 <template>
   <LoginView v-if="!currentUser" @success="onLogin" />
+  <FirstLoginPassword
+    v-else-if="mustChangePassword"
+    @changed="onPasswordChanged"
+    @logout="logout"
+  />
   <div v-else class="app">
     <aside class="sidebar">
       <div class="brand">知识库</div>
@@ -166,6 +229,21 @@ onMounted(async () => {
             :class="{ on: tab === TAB_ACCESS }"
             @click="tab = TAB_ACCESS"
           >授权管理</button>
+          <button
+            v-if="currentUser.role === 'admin' || scoreAccess"
+            :class="{ on: tab === TAB_MAP }"
+            @click="tab = TAB_MAP"
+          >映射管理</button>
+          <button
+            v-if="currentUser.role === 'admin'"
+            :class="{ on: tab === TAB_SCORE_PERMS }"
+            @click="tab = TAB_SCORE_PERMS"
+          >成绩权限</button>
+          <button
+            v-if="currentUser.role === 'member' && personalScoreAccess"
+            :class="{ on: tab === TAB_SCORE_CENTER }"
+            @click="tab = TAB_SCORE_CENTER"
+          >成绩中心</button>
         </nav>
         <button
           v-if="currentUser.role === 'admin'"
@@ -188,7 +266,19 @@ onMounted(async () => {
         :collection-id="activeId"
         :role="currentUser.role"
       />
-      <AccessManagement v-else-if="tab === TAB_ACCESS" />
+      <AccessManagement
+        v-else-if="tab === TAB_ACCESS && currentUser.role === 'admin'"
+      />
+      <ScoreMajorMapping
+        v-else-if="tab === TAB_MAP && (currentUser.role === 'admin' || scoreAccess)"
+        :role="currentUser.role"
+      />
+      <ScorePermissions
+        v-else-if="tab === TAB_SCORE_PERMS && currentUser.role === 'admin'"
+      />
+      <ScoreCenter
+        v-else-if="tab === TAB_SCORE_CENTER && currentUser.role === 'member' && personalScoreAccess"
+      />
     </main>
 
     <SettingsDrawer v-if="settingsOpen" @close="settingsOpen = false" />

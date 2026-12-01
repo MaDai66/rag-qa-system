@@ -34,8 +34,7 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     try:
         db = async_session()
         yield db
-    except Exception as e:
-        print(f"数据操作错误: {e}")
+    except Exception:
         if db and db.in_transaction():  # 如果存在未完成的事务，则回滚
             await db.rollback()
         # 必须抛出去。吞掉的话 FastAPI 只会看到「Response not awaited」，
@@ -62,13 +61,25 @@ def get_db_conn_url() -> str:
 
 # 添加导入
 import psycopg
-import urllib.parse
+from psycopg.conninfo import make_conninfo
+from sqlalchemy.engine import make_url
+
+
+def _build_psycopg_conninfo(url: str) -> str:
+    """把 SQLAlchemy URL 安全转换为 libpq conninfo，正确转义特殊密码字符。"""
+    parsed = make_url(url)
+    return make_conninfo(
+        user=parsed.username,
+        password=parsed.password,
+        host=parsed.host,
+        port=parsed.port,
+        dbname=parsed.database,
+    )
 
 # 添加函数
 async def create_psycopg_connection():
     """创建 psycopg 异步连接，与 SQLAlchemy 引擎使用相同配置"""
-    parsed = urllib.parse.urlparse(get_db_conn_url())
-    psycopg_conn_str = f"user={parsed.username} password={parsed.password} host={parsed.hostname} port={parsed.port} dbname={parsed.path.lstrip('/')}"
+    psycopg_conn_str = _build_psycopg_conninfo(get_db_conn_url())
     return await psycopg.AsyncConnection.connect(psycopg_conn_str)
 
 engine = create_async_engine(

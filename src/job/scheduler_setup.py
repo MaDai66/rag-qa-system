@@ -155,8 +155,8 @@ async def do_embedding_chunks():
             await chunk_service.batch_update_status_by_uuids([row.chunk_id for row in rows], 1)
 
     except Exception as e:
-        logger.info(f"错误: 执行 SQL 查询时出错: {e}")
-        # await session.rollback()
+        # 单轮失败只跳过本轮；scheduled_job 的 while 循环会继续下一轮。
+        logger.warning("向量化任务失败，本轮跳过: %s", type(e).__name__)
         return []
 
 async def scheduled_job():

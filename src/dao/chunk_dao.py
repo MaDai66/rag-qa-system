@@ -95,29 +95,10 @@ class ChunkDAO(BaseDAO):
  
     @handle_db_exceptions
     async def query_embedding_chunks(self):
-        try:
-            # 确保 db 已正确初始化
-            if not self.db:
-                print("错误: 数据库连接未初始化.")
-                return []
-            sql = self.sql_template_manager.render_sql("sql/chunk_query.sql.j2")
-            # template = self.jinja_env.get_template('sql/chunk_query.sql.j2')
-            # sql = template.render()
-            result = await self.db.execute(text(sql))
-            # 如果 result 为 None，说明 execute 失败
-            if result is None:
-                print("错误: SQL 执行返回 None.")
-                return []
-
-            columns = result.keys()
-            rows = [dict(zip(columns, row)) for row in result.fetchall()]
-            # await result.close()
-            return rows
-        except FileNotFoundError:
-            print(f"错误: sql模板 'query.sql.j2' 不存在.")
-        except Exception as e:
-            print(f"错误执行sql: {e}")
-        return []
+        sql = self.sql_template_manager.render_sql("sql/chunk_query.sql.j2")
+        result = await self.db.execute(text(sql))
+        columns = result.keys()
+        return [dict(zip(columns, row)) for row in result.fetchall()]
 
     @handle_db_exceptions
     async def batch_update_status_by_uuids(self, uuids: list[UUID], new_status: int):

@@ -1,31 +1,18 @@
-from jinja2 import Environment, FileSystemLoader
-import os
-from config.conf import PROJECT_DIR
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
 
 def test_template():
-    # env = Environment(loader=FileSystemLoader(PROJECT_DIR))
-    # print(PROJECT_DIR)
-    
-    # env = Environment(loader=FileSystemLoader(os.path.dirname(__file__)))
-    # print(os.path.dirname(__file__))
-    # print(os.path.join(os.path.dirname(__file__), "embedding_search.sql.j2"))
-    # 允许从多个目录查找模板
-    loader = FileSystemLoader([
-        os.path.dirname(__file__),  # 当前脚本目录
-        os.path.join(PROJECT_DIR, "langchat", "dao", "sql")  # 实际模板存放路径
-    ])
-    env = Environment(loader=loader)
+    sql_dir = Path(__file__).resolve().parents[1] / "src" / "dao" / "sql"
+    env = Environment(loader=FileSystemLoader(sql_dir), undefined=StrictUndefined)
+    sql = " ".join(env.get_template("embedding_search.sql.j2").render().split())
 
-    try:
-        template_path = os.path.join( "embedding_search.sql.j2")
-        # template_path = os.path.join("tests","embedding_search.sql.j2")
-        print(f"template_path:{template_path}")
-        template = env.get_template(template_path)
-        print("✅ Template loaded successfully.")
-        print(template.render(collection_id=1, top_n=5, score_threshold=0.5, query_embedding=[0.1, 0.2]))
-    except Exception as e:
-        print(f"❌ Template error: {e}")
+    assert "embedding.embedding_vector <=> CAST(:query_embedding AS vector)" in sql
+    assert "WHERE collection_id = CAST(:collection_id AS uuid)" in sql
+    assert "WHERE similarity <= :vector_score_threshold" in sql
+    assert "ORDER BY similarity asc LIMIT :top_n" in sql
 
 
-if  __name__ == "__main__":
+if __name__ == "__main__":
     test_template()

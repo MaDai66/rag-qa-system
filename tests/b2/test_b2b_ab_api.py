@@ -4,7 +4,7 @@
 数据设计同 test_b2b_ab_isolation.py：colA/colB 两个假知识库，B 系正文含唯一假标记
 B2B_SECRET_MARKER_9f3a；假 member 只授权 colA。
 
-L3 HTTP 全链路（httpx2 + ASGITransport，patch 掉 LLM 链/reranker/embedding，不联网）：
+L3 HTTP 全链路（httpx + ASGITransport，patch 掉 LLM 链/reranker/embedding，不联网）：
 - member: chat colA 200 / colB 403 / 不存在 403；chunk A1 200 / B1 403 / 不存在 403 / 非法格式 403。
 - admin: chat colA、colB 均 200，不存在 403；chunk A1、B1 均 200，不存在 403。
 - 未登录: chat 401 / chunk 401。
@@ -12,14 +12,13 @@ L3 HTTP 全链路（httpx2 + ASGITransport，patch 掉 LLM 链/reranker/embeddin
 授权撤销即时生效：同一 JWT，撤销 colA 授权后 member 再请求 colA 立即 403，
 且没有新增 LLM / Reranker 调用（权限来自实时数据库授权，不是登录时缓存）。
 
-真实 admin 只用于发 token 与撤销授权（只读其 id，不打印任何字段值）。
+合成 admin 只用于发 token 与撤销授权（只读其 id，不打印任何字段值）。
 输出只有 [PASS]/[FAIL] + 状态码，绝不打印 chunk 正文、token、口令。
 
 运行：PYTHONIOENCODING=utf-8 .venv/python.exe tests/b2/test_b2b_ab_api.py 2>&1 | grep -v "db url"
 """
 import asyncio
 import sys
-import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -30,7 +29,8 @@ sys.path.insert(0, str(LANGCHAT))
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.config.loader import load_yaml_config
+from tests.db_config import test_db_url
+from tests.db_isolation import redirect_app_db
 from src.models.ai_ext_message import AiExtMessage
 from src.models.chunk import Chunk
 from src.models.collection import Collection
@@ -39,7 +39,8 @@ from src.models.file import File
 from src.models.user import User
 from src.models.user_collection import UserCollection
 
-TEMP_MEMBER = "b2b_ab_member"
+TEST_ADMIN = f"t_{uuid4().hex[:24]}"
+TEMP_MEMBER = f"t_{uuid4().hex[:24]}"
 COLA, COLB = uuid4(), uuid4()
 FILEA, FILEB = uuid4(), uuid4()
 A1, A2, A3 = uuid4(), uuid4(), uuid4()
@@ -56,14 +57,13 @@ def check(name, cond):
 
 
 async def setup(maker):
-    """建虚拟数据 + 假 member 只授权 colA；取真实 admin id（只做布尔/鉴权用）。"""
+    """建虚拟数据 + 假 member 只授权 colA；取合成 admin id（只做布尔/鉴权用）。"""
     now = datetime.now(timezone.utc)
     async with maker() as db:
-        admin_id = (await db.execute(
-            select(User.id).where(User.role == "admin")
-        )).scalar_one_or_none()
-        assert admin_id is not None, "库中无 admin 账号"
+        admin_id = TEST_ADMIN
 
+
+        db.add(User(id=TEST_ADMIN, username=TEST_ADMIN, name="合成测试管理员", role="admin"))
         db.add_all([
             User(id=TEMP_MEMBER, name="b2b隔离测试会员", username=TEMP_MEMBER,
                  password_hash="b2b_fake_hash", role="member", status=1),
@@ -179,14 +179,11 @@ def restore_patches(handler, saved):
     chm.get_embeddings = saved["ge"]
 
 
-async def run_api(admin_id):
-    import httpx2
-    import src.core.auth_config as auth_config
+async def _run_api_body(admin_id, app, fake_chain):
+    import httpx
     from src.handler.chat_model_handler import ChatModelHandler
     from src.core.security import create_token
-    from src.main import app  # noqa: F401 导入即建 engine（不连库）；db url 日志由运行方过滤
 
-    fake_chain = FakeChain()
     rerank_inputs = []
     handler = ChatModelHandler()
     saved = install_patches(handler, fake_chain, rerank_inputs)
@@ -195,8 +192,8 @@ async def run_api(admin_id):
         admin_h = {"Authorization": f"Bearer {create_token(admin_id, 'b2b_test', 'admin')}"}
         ghost_col = str(uuid4())
 
-        transport = httpx2.ASGITransport(app=app)
-        async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
 
             # ===== member 正向：chat colA =====
             r = await client.post("/api/v1/chat/",
@@ -300,6 +297,13 @@ async def run_api(admin_id):
         restore_patches(handler, saved)
 
 
+async def run_api(admin_id, maker, url, fake_chain):
+    """把 app 和全局 pg_db 重定向到调用方传入的 langchat_test maker。"""
+    from src.main import app
+    async with redirect_app_db(app, maker, url):
+        return await _run_api_body(admin_id, app, fake_chain)
+
+
 async def cleanup(maker, fake_chain):
     from src.dao.collection_dao import CollectionDAO
 
@@ -308,15 +312,14 @@ async def cleanup(maker, fake_chain):
         await CollectionDAO(db).delete_cascade(str(COLB))
         if fake_chain and fake_chain.run_ids:
             await db.execute(delete(AiExtMessage).where(AiExtMessage.run_id.in_(fake_chain.run_ids)))
-        await db.execute(delete(User).where(User.id == TEMP_MEMBER))
+        await db.execute(delete(User).where(User.id.in_([TEMP_MEMBER, TEST_ADMIN])))
         await db.commit()
 
 
-def sync_zero_residue(url: str):
+def sync_zero_residue(url: str, run_ids):
     import psycopg
-    parsed = urllib.parse.urlparse(url)
-    conn_str = (f"user={parsed.username} password={parsed.password} "
-                f"host={parsed.hostname} port={parsed.port} dbname={parsed.path.lstrip('/')}")
+    from src.db.pg_db import _build_psycopg_conninfo
+    conn_str = _build_psycopg_conninfo(url)
     with psycopg.connect(conn_str, autocommit=True) as conn:
         def cnt(sql, *args):
             return conn.execute(sql, args).fetchone()[0]
@@ -333,40 +336,39 @@ def sync_zero_residue(url: str):
             "SELECT count(*) FROM user_collection WHERE user_id = %s OR collection_id IN (%s, %s)",
             TEMP_MEMBER, COLA, COLB) == 0)
         check("清理后临时账号归零", cnt(
-            'SELECT count(*) FROM "user" WHERE id = %s', TEMP_MEMBER) == 0)
+            'SELECT count(*) FROM "user" WHERE id IN (%s, %s)', TEMP_MEMBER, TEST_ADMIN) == 0)
         check("清理后 ai_ext_message 假 run_id 归零", cnt(
-            "SELECT count(*) FROM ai_ext_message WHERE run_id LIKE 'b2b_fake_%%'") == 0)
+            "SELECT count(*) FROM ai_ext_message WHERE run_id = ANY(%s)", run_ids) == 0)
 
 
 async def main():
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]  # 含口令，绝不打印
+    import secrets
+    from src.core import auth_config
+
+    url = test_db_url()
     engine = create_async_engine(url, pool_pre_ping=True)
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    fake_chain = None
+    fake_chain = FakeChain()
+    previous_secret = auth_config._secret
+    created = False
     try:
-        # auth_secret 从 data_dictionary 读入模块缓存（与 init_secret 路径一致），值绝不打印
-        import src.core.auth_config as auth_config
-        from src.services.data_dictionary_service import DataDictionaryService
-
-        async with maker() as db:
-            record = await DataDictionaryService(db).get_by_key(auth_config.AUTH_SECRET_KEY)
-            assert record is not None and record.value, "data_dictionary 无 auth_secret"
-            auth_config._secret = record.value.encode("utf-8")
+        auth_config._secret = secrets.token_bytes(32)
 
         admin_id = await setup(maker)
-        fake_chain = await run_api(admin_id)
+        created = True
+        await run_api(admin_id, maker, url, fake_chain)
     finally:
+        auth_config._secret = previous_secret
         try:
-            await cleanup(maker, fake_chain)
+            if created:
+                await cleanup(maker, fake_chain)
         finally:
             await engine.dispose()
+    sync_zero_residue(url, fake_chain.run_ids)
 
 
 if __name__ == "__main__":
     asyncio.run(main())
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    sync_zero_residue(conf["db"]["url"])
     fails = [ok for ok in results if not ok]
     print(f"\n{len(results) - len(fails)}/{len(results)} 通过")
     sys.exit(1 if fails else 0)

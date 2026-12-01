@@ -7,7 +7,7 @@
 - 列表/详情字段只有 id/name/role（无 password_hash/username/status）
 - member 自身信息走 /auth/me 正常
 
-用真实 admin/member 账号（只读，不创建虚拟数据，无清理需求）。
+使用本轮创建的合成管理员和普通账号，退出时清理。
 """
 import asyncio
 import sys
@@ -16,11 +16,11 @@ from pathlib import Path
 LANGCHAT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(LANGCHAT))
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.config.loader import load_yaml_config
-from src.models.user import User
+from tests.db_config import test_db_url
+from tests.db_isolation import redirect_app_db
+from tests.s4.synthetic_fixtures import synthetic_fixtures
 
 results = []
 
@@ -30,39 +30,15 @@ def check(name, cond):
     print(f"[{'PASS' if cond else 'FAIL'}] {name}")
 
 
-async def setup():
-    import src.core.auth_config as auth_config
-    from src.services.data_dictionary_service import DataDictionaryService
-
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]
-    engine = create_async_engine(url)
-    maker = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        async with maker() as db:
-            record = await DataDictionaryService(db).get_by_key(auth_config.AUTH_SECRET_KEY)
-            assert record is not None and record.value, "data_dictionary 无 auth_secret"
-            auth_config._secret = record.value.encode("utf-8")
-            admin_id = (await db.execute(
-                select(User.id).where(User.role == "admin"))).scalar_one_or_none()
-            member_id = (await db.execute(
-                select(User.id).where(User.role == "member"))).scalar_one_or_none()
-            assert admin_id and member_id, "缺少 admin/member 账号"
-    finally:
-        await engine.dispose()
-    return admin_id, member_id
-
-
-async def run_api(admin_id, member_id):
-    import httpx2
+async def _run_api_body(admin_id, member_id, app):
+    import httpx
     from src.core.security import create_token
-    from src.main import app
 
     admin_h = {"Authorization": f"Bearer {create_token(admin_id, 'b3b4', 'admin')}"}
     member_h = {"Authorization": f"Bearer {create_token(member_id, 'b3b4', 'member')}"}
 
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         r = await client.get("/api/v1/users/", headers=member_h)
         check(f"U1 member GET /users/ 403 (实际 {r.status_code})", r.status_code == 403)
 
@@ -93,9 +69,21 @@ async def run_api(admin_id, member_id):
         check("U7 admin 列表中仍能看到 member（授权管理需要）", member_in_list)
 
 
+async def run_api(url):
+    """创建测试库 engine，把 app 和全局 pg_db 重定向到 langchat_test。"""
+    engine = create_async_engine(url)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        from src.main import app
+        async with synthetic_fixtures(maker) as fx, redirect_app_db(app, maker, url):
+            await _run_api_body(fx.admin, fx.member, app)
+    finally:
+        await engine.dispose()
+
+
 if __name__ == "__main__":
-    admin_id, member_id = asyncio.run(setup())
-    asyncio.run(run_api(admin_id, member_id))
+    url = test_db_url()
+    asyncio.run(run_api(url))
     fails = [ok for ok in results if not ok]
     print(f"\n{len(results) - len(fails)}/{len(results)} 通过")
     sys.exit(1 if fails else 0)

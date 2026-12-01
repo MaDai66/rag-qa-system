@@ -11,7 +11,7 @@ import time
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -24,11 +24,19 @@ from src.models.user import User
 TOKEN_TTL_SECONDS = 7 * 24 * 3600
 _ALGORITHM = "HS256"
 
+# 首次登录强制改密期间，唯一放行的三个接口（login 本身不经过 get_current_user）
+PASSWORD_CHANGE_ALLOWLIST = frozenset({
+    "/api/v1/auth/me",
+    "/api/v1/auth/password",
+    "/api/v1/auth/username",
+})
+
 
 class CurrentUser(BaseModel):
     id: str
     name: str
     role: str
+    must_change_password: bool = False
 
 
 def hash_password(password: str) -> str:
@@ -61,6 +69,7 @@ _bearer = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
     db: AsyncSession = Depends(get_db),
 ) -> CurrentUser:
@@ -83,10 +92,15 @@ async def get_current_user(
     if db_user is None or db_user.status != 1:
         raise HTTPException(status_code=401, detail="登录状态无效")
 
+    # 首次登录强制改密：除 me/password/username 外一律拦截（后端统一执行，前端无法绕过）
+    if db_user.must_change_password and request.url.path not in PASSWORD_CHANGE_ALLOWLIST:
+        raise HTTPException(status_code=403, detail="首次登录需先修改初始密码")
+
     return CurrentUser(
         id=db_user.id,
         name=db_user.name or "",
         role=db_user.role or "member",
+        must_change_password=bool(db_user.must_change_password),
     )
 
 
@@ -115,4 +129,27 @@ async def require_db_admin(
         or db_user.status != 1
     ):
         raise HTTPException(status_code=403, detail="没有权限")
+    return user
+
+
+async def require_score_access(
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CurrentUser:
+    """[DEPRECATED] 旧成绩授权：仅保留兼容，不再被任何成绩查询路由使用。
+
+    新代码请使用 src.core.score_permission_deps 中的 RBAC 依赖。
+    成绩查询授权（独立于知识库 collection 授权）。
+
+    - admin 直接放行
+    - member 必须存在 score_access 行，每次请求查库 → 撤权即时生效
+    - 不复用 JWT 中的角色或授权缓存；不读 user_collection
+
+    延迟导入 ScoreDAO，避免 security 与 dao 层产生模块级循环依赖。
+    """
+    if user.role == "admin":
+        return user
+    from src.dao.score_dao import ScoreDAO
+    if not await ScoreDAO(db).has_score_access(user.id):
+        raise HTTPException(status_code=403, detail="无权查询成绩数据")
     return user

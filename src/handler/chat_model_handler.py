@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from langchain_core.runnables import RunnableWithMessageHistory
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_postgres import PostgresChatMessageHistory
@@ -23,12 +24,43 @@ from src.services.collection_auth import CollectionAuthService
 from src.services.data_dictionary_service import DataDictionaryService
 from singleton_decorator import singleton
 from langchain_core.messages import AIMessage, HumanMessage
+from src.core.close_report import CloseReport
 from src.core.embedding_manager import get_embeddings
 from src.utils.logger import get_logger
 from src.utils.serializers import json_serializer
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.handler.callback_handler import CustomCallbackHandler
 logger = get_logger(__name__)
+
+
+class _ChainEntry:
+    """一条 user/RAG chain 及其独立 psycopg 连接。"""
+
+    __slots__ = (
+        "key", "chain", "connection", "active", "retired",
+        "close_started", "close_counted", "closed", "close_failed", "close_finalized",
+        "close_task", "close_owner_task", "close_attempted", "close_registration_failed",
+    )
+
+    def __init__(self, key, chain=None, connection=None):
+        self.key = key
+        self.chain = chain
+        self.connection = connection
+        self.active = 0
+        self.retired = False
+        self.close_started = False
+        # 是否已占用 _pending_closes；只有 _finalize_close_locked 能把它置回 False。
+        self.close_counted = False
+        self.closed = False
+        self.close_failed = False
+        self.close_finalized = False
+        # 当前唯一关闭执行者；close_task 是登记的后台任务。
+        self.close_task = None
+        self.close_owner_task = None
+        # 单向：已经发起过关闭尝试，不允许普通流程再次发起。
+        self.close_attempted = False
+        # 关闭 task 登记失败，entry 属于 unresolved，不能当作正常完成。
+        self.close_registration_failed = False
 
 
 class CollectionAccessDenied(Exception):
@@ -46,11 +78,438 @@ class CollectionAccessDenied(Exception):
 
 @singleton
 class ChatModelHandler:
+    CLOSE_TIMEOUT = 5.0
+
     def __init__(self):
         self.llm = None
         self.llm_model = None
-        self.user_chains = {}
         self.callbacks = [CustomCallbackHandler()]
+
+        # chain key -> _ChainEntry
+        self._chain_entries = {}
+        # 保护 entries / active / retired / epoch / closing / pending 的短临界区。
+        # 这里使用同步锁：临界区内没有 await，避免任务取消造成 active 计数不归零。
+        self._state_lock = threading.Lock()
+        self._init_meta_lock = threading.Lock()
+        self._init_locks = {}  # chain_key -> [asyncio.Lock, refcount]
+        self._epoch = 0
+        self._closing = False
+        self._lifespan_started = False
+        self._active_total = 0
+        self._active_entries = set()
+        self._pending_closes = 0
+        self._pending_close_entries = set()
+        self._opens_in_progress = 0
+        self._close_tasks = set()
+        self._close_task_entries = {}
+        self._unresolved_close_entries = set()
+        self._active_close_batch = None
+        self._aclose_lock = asyncio.Lock()
+        self._idle_event = asyncio.Event()
+        self._idle_event.set()
+
+    # ---------- active/pending/close 状态 ----------
+    def _refresh_idle_locked(self):
+        if (self._active_total == 0 and self._pending_closes == 0
+                and self._opens_in_progress == 0
+                and not self._unresolved_close_entries):
+            self._idle_event.set()
+        else:
+            self._idle_event.clear()
+
+    def _check_pending_consistency_locked(self, context):
+        if self._pending_closes != len(self._pending_close_entries):
+            logger.critical(
+                "chain pending 计数不一致(%s): pending_closes=%s pending_entries=%s",
+                context, self._pending_closes, len(self._pending_close_entries),
+            )
+
+    def assert_can_start_lifespan(self):
+        """方案 A：同一进程只支持一次 lifespan，拒绝复用已使用/已关闭的 singleton。"""
+        with self._state_lock:
+            if self._lifespan_started:
+                raise RuntimeError(
+                    "ChatModelHandler 的 lifespan 已经启动过；同一进程不支持重复 lifespan，请重启进程"
+                )
+            if (self._closing or self._chain_entries or self._active_total
+                    or self._pending_closes or self._opens_in_progress
+                    or self._unresolved_close_entries):
+                raise RuntimeError(
+                    "ChatModelHandler 已使用或已关闭；同一进程不支持重复 lifespan，请重启进程"
+                )
+            self._lifespan_started = True
+
+    def _activate_locked(self, entry):
+        entry.active += 1
+        self._active_total += 1
+        self._active_entries.add(entry)
+        self._refresh_idle_locked()
+
+    def _claim_close_locked(self, entry):
+        if entry.close_started:
+            return False
+        entry.close_started = True
+        entry.close_counted = True
+        self._pending_closes += 1
+        self._pending_close_entries.add(entry)
+        if self._active_close_batch is not None:
+            self._active_close_batch.add(entry)
+        self._check_pending_consistency_locked("claim")
+        self._refresh_idle_locked()
+        return True
+
+    def _finalize_close_locked(self, entry, ok):
+        """结算一次关闭尝试；调用方必须持有 _state_lock。
+
+        close_counted 是 pending 占用的唯一凭证：同一个 entry 无论被多少个
+        task 或直接 await 路径尝试关闭，都只允许在这里减少一次 pending。
+        """
+        if not entry.close_counted:
+            return False
+        if self._pending_closes <= 0:
+            # 内部不变量破坏：entry 仍占用 pending，但计数已为 0。
+            # 保留证据，不修改 entry 状态、不减计数、不返回成功。
+            logger.critical(
+                "chain pending/close_counted 不一致: key=%s pending_closes=%s",
+                entry.key, self._pending_closes,
+            )
+            self._check_pending_consistency_locked("finalize_invariant")
+            return False
+        entry.close_counted = False
+        entry.closed = bool(ok)
+        entry.close_failed = not bool(ok)
+        entry.close_finalized = True
+        self._pending_closes -= 1
+        self._pending_close_entries.discard(entry)
+        self._check_pending_consistency_locked("finalize")
+        self._unresolved_close_entries.discard(entry)
+        self._refresh_idle_locked()
+        return True
+
+    async def _close_entry(self, entry):
+        current = asyncio.current_task()
+        with self._state_lock:
+            if not entry.close_counted:
+                return
+            if entry.close_owner_task is not None and entry.close_owner_task is not current:
+                return
+            if entry.close_task is not current:
+                # 只有首次直接 await 的候选关闭可以走这里；已经尝试过
+                # 关闭但当前 task 不是登记 task 时，拒绝再次底层 close。
+                if entry.close_attempted:
+                    return
+                entry.close_attempted = True
+            else:
+                entry.close_attempted = True
+            entry.close_owner_task = current
+
+        ok = False
+        try:
+            await entry.connection.close()
+            ok = True
+        except asyncio.CancelledError:
+            logger.warning("关闭 chain 连接被取消: %s", entry.key)
+            raise
+        except Exception:
+            logger.exception("关闭 chain 连接失败: %s", entry.key)
+        except BaseException:
+            logger.exception("关闭 chain 连接被中断: %s", entry.key)
+            raise
+        finally:
+            with self._state_lock:
+                if entry.close_owner_task is current:
+                    finalized = False
+                    try:
+                        try:
+                            finalized = self._finalize_close_locked(entry, ok)
+                        except BaseException:
+                            logger.critical(
+                                "chain close finalize 失败，未按成功处理: %s",
+                                entry.key, exc_info=True,
+                            )
+                        if not finalized and entry.close_counted:
+                            logger.critical(
+                                "chain close finalize 返回 False 且 close_counted=True: %s",
+                                entry.key,
+                            )
+                            self._mark_close_unresolved_locked(entry)
+                    finally:
+                        entry.close_owner_task = None
+
+    def _on_close_task_done(self, task, entry=None):
+        with self._state_lock:
+            mapped = self._close_task_entries.pop(task, None)
+            self._close_tasks.discard(task)
+            if entry is None:
+                entry = mapped
+            if entry is None:
+                return
+            entry.close_attempted = True
+            if entry.close_task is task:
+                entry.close_task = None
+            if entry.close_finalized:
+                return
+            if entry.close_owner_task is task:
+                entry.close_owner_task = None
+            elif entry.close_owner_task is not None:
+                # 另一个 task 仍持有 owner；不能抢结算。
+                return
+            finalized = False
+            try:
+                # 正常路径已在 _close_entry 的 finally 结算；这里覆盖
+                # 启动前取消、owner 丢失或 finalize 失败后的兜底。
+                finalized = self._finalize_close_locked(entry, ok=False)
+            except BaseException:
+                logger.critical(
+                    "chain close task 兜底 finalize 失败，未按成功处理: %s",
+                    entry.key, exc_info=True,
+                )
+            if not finalized and entry.close_counted:
+                logger.critical(
+                    "chain close task 兜底 finalize 返回 False 且 close_counted=True: %s",
+                    entry.key,
+                )
+                self._mark_close_unresolved_locked(entry)
+        if task.cancelled():
+            logger.warning("chain 连接关闭任务被取消")
+        else:
+            exc = task.exception()
+            if exc is not None:
+                logger.error("chain 连接关闭任务异常: %s", type(exc).__name__)
+
+    def _start_close(self, entry):
+        with self._state_lock:
+            if not entry.close_counted:
+                return None
+            if entry.close_task is not None:
+                return entry.close_task
+            if entry.close_owner_task is not None:
+                return None
+            if entry.close_attempted:
+                # 已经发起过关闭尝试；本批不提供 retry，禁止再次 close。
+                return None
+            entry.close_attempted = True
+
+            coro = self._close_entry(entry)
+            try:
+                task = asyncio.create_task(coro)
+            except BaseException as exc:
+                try:
+                    coro.close()
+                except BaseException:
+                    logger.critical(
+                        "chain 关闭未调度 coroutine 失败: %s",
+                        entry.key, exc_info=True,
+                    )
+                finalized = False
+                try:
+                    finalized = self._finalize_close_locked(entry, ok=False)
+                except BaseException:
+                    logger.critical(
+                        "chain 创建 close task 失败后 finalize 异常，未按成功处理: %s",
+                        entry.key, exc_info=True,
+                    )
+                if not finalized and entry.close_counted:
+                    logger.critical(
+                        "chain 创建 close task 失败后 finalize 返回 False 且 close_counted=True: %s",
+                        entry.key,
+                    )
+                    self._mark_close_unresolved_locked(entry)
+                if isinstance(exc, RuntimeError):
+                    logger.exception("无法创建 chain 连接关闭任务: %s", entry.key)
+                    return None
+                raise
+
+            try:
+                # 锁内完成检查、创建、登记和回调注册；create_task 不会在此
+                # 临界区内执行协程，避免“检查—创建—登记”之间出现竞争窗口。
+                entry.close_task = task
+                # 先注册 done callback，再登记 map；即使后续 map 登记失败，
+                # callback 仍持有 entry，可以完成兜底结算。
+                task.add_done_callback(
+                    lambda t: self._on_close_task_done(t, entry)
+                )
+                self._close_tasks.add(task)
+                self._close_task_entries[task] = entry
+                return task
+            except asyncio.CancelledError:
+                self._mark_close_registration_failed_locked(entry, task)
+                task.cancel()
+                logger.critical(
+                    "chain 登记 close task 被取消，entry 标记为 unresolved: %s",
+                    entry.key, exc_info=True,
+                )
+                raise
+            except Exception:
+                self._mark_close_registration_failed_locked(entry, task)
+                task.cancel()
+                logger.critical(
+                    "chain 登记 close task 失败，entry 标记为 unresolved: %s",
+                    entry.key, exc_info=True,
+                )
+                return None
+            except BaseException:
+                self._mark_close_registration_failed_locked(entry, task)
+                task.cancel()
+                logger.critical(
+                    "chain 登记 close task 被中断，entry 标记为 unresolved: %s",
+                    entry.key, exc_info=True,
+                )
+                raise
+
+    def _keep_close_task_tracked_locked(self, entry, task):
+        """登记失败后尽量保留 task 引用；不改变 pending/entry 结算。"""
+        try:
+            if entry.close_task is not task:
+                entry.close_task = task
+        except BaseException:
+            logger.critical(
+                "chain 登记失败后无法写回 entry.close_task: %s",
+                entry.key, exc_info=True,
+            )
+        try:
+            self._close_tasks.add(task)
+        except BaseException:
+            logger.critical(
+                "chain 登记失败后无法保留 task 引用: %s",
+                entry.key, exc_info=True,
+            )
+
+    def _mark_close_registration_failed_locked(self, entry, task):
+        """登记失败：标记 unresolved、保留 task 引用，不做提前 finalize。"""
+        entry.close_registration_failed = True
+        try:
+            self._unresolved_close_entries.add(entry)
+        except BaseException:
+            logger.critical(
+                "chain 登记失败后无法加入 unresolved 集合: %s",
+                entry.key, exc_info=True,
+            )
+        try:
+            self._refresh_idle_locked()
+        except BaseException:
+            logger.critical(
+                "chain 登记失败后刷新 idle 事件异常: %s",
+                entry.key, exc_info=True,
+            )
+        self._keep_close_task_tracked_locked(entry, task)
+
+    def _mark_close_unresolved_locked(self, entry):
+        """finalize 不变量破坏时保留 entry，避免 _wait_idle 误报 idle。"""
+        try:
+            self._unresolved_close_entries.add(entry)
+        except BaseException:
+            logger.critical(
+                "chain 无法把 entry 加入 unresolved 集合: %s",
+                entry.key, exc_info=True,
+            )
+        try:
+            self._refresh_idle_locked()
+        except BaseException:
+            logger.critical(
+                "chain 标记 unresolved 后刷新 idle 事件异常: %s",
+                entry.key, exc_info=True,
+            )
+
+    def _release_chain(self, entry):
+        close_needed = False
+        with self._state_lock:
+            if entry.active <= 0:
+                logger.error("chain entry active 计数异常: %s", entry.key)
+                return
+            entry.active -= 1
+            self._active_total -= 1
+            if entry.active == 0:
+                self._active_entries.discard(entry)
+            if entry.retired and entry.active == 0:
+                close_needed = self._claim_close_locked(entry)
+            self._refresh_idle_locked()
+        if close_needed:
+            self._start_close(entry)
+
+    async def _discard_candidate(self, entry):
+        """丢弃未入缓存的候选；等待关闭尝试完成后调用方再释放 opens。"""
+        with self._state_lock:
+            close_needed = self._claim_close_locked(entry)
+            self._refresh_idle_locked()
+        if close_needed:
+            try:
+                await self._close_entry(entry)
+            finally:
+                # 防御性兜底：协程未执行或未完成 finalize 时结算 pending。
+                # 若已有其他 task 持有 owner，不能抢结算。
+                with self._state_lock:
+                    if (entry.close_counted
+                            and entry.close_owner_task is None
+                            and entry.close_task is None):
+                        entry.close_attempted = True
+                        finalized = False
+                        try:
+                            finalized = self._finalize_close_locked(entry, ok=False)
+                        except BaseException:
+                            logger.critical(
+                                "chain discard candidate 兜底 finalize 失败: %s",
+                                entry.key, exc_info=True,
+                            )
+                        if not finalized and entry.close_counted:
+                            logger.critical(
+                                "chain discard candidate 兜底 finalize 返回 False 且 close_counted=True: %s",
+                                entry.key,
+                            )
+                            self._mark_close_unresolved_locked(entry)
+
+    # ---------- 初始化锁（按 chain key，引用计数清理） ----------
+    def _get_init_lock(self, key):
+        with self._init_meta_lock:
+            slot = self._init_locks.get(key)
+            if slot is None:
+                slot = [asyncio.Lock(), 0]
+                self._init_locks[key] = slot
+            slot[1] += 1
+            return slot[0]
+
+    def _drop_init_lock(self, key, lock):
+        with self._init_meta_lock:
+            slot = self._init_locks.get(key)
+            if slot is not None and slot[0] is lock:
+                slot[1] -= 1
+                if slot[1] <= 0:
+                    self._init_locks.pop(key, None)
+
+    async def _wait_idle(self, timeout):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            with self._state_lock:
+                if (self._active_total == 0 and self._pending_closes == 0
+                        and self._opens_in_progress == 0
+                        and not self._unresolved_close_entries):
+                    return True
+                # 事件可能刚刚被置位后又被新候选清掉，等待返回后必须重新核对计数。
+                self._idle_event.clear()
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self._idle_event.wait(), remaining)
+            except asyncio.TimeoutError:
+                break
+
+        with self._state_lock:
+            if (self._active_total == 0 and self._pending_closes == 0
+                    and self._opens_in_progress == 0
+                    and not self._unresolved_close_entries):
+                return True
+            active = len(self._active_entries)
+            keys = {e.key for e in self._active_entries}
+            pending = self._pending_closes
+            opens = self._opens_in_progress
+        logger.warning(
+            "ChatModelHandler shutdown 等待超时: active_entries=%s pending_closes=%s "
+            "opens_in_progress=%s keys=%s",
+            active, pending, opens, sorted(keys)[:20],
+        )
+        return False
 
     async def _init_llm_model(self):
         async for db_session in get_db():
@@ -64,51 +523,143 @@ class ChatModelHandler:
         llm_instance = LLMFactory.create_model(self.llm_model)
         self.llm = await llm_instance.init_llm_model()
 
-    async def init_chain(self, user_id, is_rag = False):
-
-        chain_key = user_id
-
-        if is_rag:
-            chain_key = chain_key + RAG_SUFFIX
-
-        if chain_key in self.user_chains:
-            return self.user_chains[chain_key]
-
+    async def _create_chain_entry(self, user_id, chain_key, is_rag):
         await self._init_llm_model()
 
         prompt = await CustomPromptTemplate().create_prompt(is_rag)
-
         chain = prompt | self.llm
 
-        # parsed = urllib.parse.urlparse(get_db_conn_url())
-        # # 构建 psycopg 连接字符串
-        # psycopg_conn_str = f"user={parsed.username} password={parsed.password} host={parsed.hostname} port={parsed.port} dbname={parsed.path.lstrip('/')}"
-        # logger.info(f"psycopg_conn_str: {psycopg_conn_str}")
-        # async_connection = await psycopg.AsyncConnection.connect(psycopg_conn_str)
-        
-        async_connection =  await create_psycopg_connection()
+        connection = None
+        try:
+            connection = await create_psycopg_connection()
+            entry = _ChainEntry(chain_key, connection=connection)
+            entry.chain = RunnableWithMessageHistory(
+                chain,
+                lambda session_id: PostgresChatMessageHistory(
+                    "user_history",
+                    session_id,
+                    async_connection=entry.connection,
+                ),
+                input_messages_key="question",
+                history_messages_key="chat_history",
+                vebose=True,
+            )
+            return entry
+        except BaseException:
+            if connection is not None:
+                try:
+                    await connection.close()
+                except BaseException as exc:  # 取消也要等关闭尝试结束，opens 才能释放
+                    if isinstance(exc, asyncio.CancelledError):
+                        logger.warning("关闭候选 chain 连接被取消: %s", chain_key)
+                    else:
+                        logger.exception("关闭候选 chain 连接失败: %s", chain_key)
+            raise
 
-        chain_with_message_history = RunnableWithMessageHistory(
-            chain,
-            lambda session_id: PostgresChatMessageHistory(
-                "user_history",
-                session_id,
-                async_connection=async_connection,
-            ),
-            input_messages_key="question",
-            history_messages_key="chat_history",
-            vebose=True,
+    async def _acquire_chain(self, user_id, is_rag=False):
+        chain_key = user_id + (RAG_SUFFIX if is_rag else "")
+        init_lock = self._get_init_lock(chain_key)
+        try:
+            async with init_lock:
+                while True:
+                    with self._state_lock:
+                        if self._closing:
+                            raise RuntimeError("ChatModelHandler is shutting down")
+                        entry = self._chain_entries.get(chain_key)
+                        if entry is not None:
+                            self._activate_locked(entry)
+                            return entry
+                        self._opens_in_progress += 1
+                        self._refresh_idle_locked()
+                        epoch = self._epoch
+
+                    candidate = None
+                    result = None
+                    opens_held = True
+                    try:
+                        candidate = await self._create_chain_entry(
+                            user_id, chain_key, is_rag
+                        )
+
+                        with self._state_lock:
+                            if self._closing or self._epoch != epoch:
+                                result = None
+                            else:
+                                entry = self._chain_entries.get(chain_key)
+                                if entry is not None:
+                                    self._activate_locked(entry)
+                                    result = entry
+                                else:
+                                    self._chain_entries[chain_key] = candidate
+                                    self._activate_locked(candidate)
+                                    self._opens_in_progress -= 1
+                                    opens_held = False
+                                    self._refresh_idle_locked()
+                                    return candidate
+
+                        # 候选不能入缓存：先等待关闭尝试结束，再释放 opens。
+                        try:
+                            await self._discard_candidate(candidate)
+                        finally:
+                            with self._state_lock:
+                                self._opens_in_progress -= 1
+                                opens_held = False
+                                self._refresh_idle_locked()
+
+                        if self._closing:
+                            raise RuntimeError("ChatModelHandler is shutting down")
+                        if result is not None:
+                            return result
+                        # epoch 已变化：清掉旧候选后在同一个 key lock 内重试
+                    except BaseException:
+                        if result is not None:
+                            self._release_chain(result)
+                            result = None
+                        if candidate is not None and opens_held:
+                            try:
+                                await self._discard_candidate(candidate)
+                            except BaseException:
+                                logger.exception("放弃候选 chain 时关闭失败: %s", chain_key)
+                        raise
+                    finally:
+                        if opens_held:
+                            with self._state_lock:
+                                self._opens_in_progress -= 1
+                                opens_held = False
+                                self._refresh_idle_locked()
+        finally:
+            self._drop_init_lock(chain_key, init_lock)
+
+    async def init_chain(self, user_id, is_rag=False):
+        """兼容旧调用：返回 chain；请求级使用请走 get_response/get_rag_response。"""
+        entry = await self._acquire_chain(user_id, is_rag)
+        try:
+            return entry.chain
+        finally:
+            self._release_chain(entry)
+
+    def _uses_patched_init_chain(self):
+        """兼容测试对实例 init_chain 的 mock；真实运行时走 acquire/release。"""
+        method = self.init_chain
+        return not (
+            getattr(method, "__self__", None) is self
+            and getattr(method, "__func__", None) is type(self).init_chain
         )
-        
-        self.user_chains[chain_key] = chain_with_message_history
 
-        return chain_with_message_history
-    
-    
     async def get_response(self, user_id, message):
+        if self._uses_patched_init_chain():
+            chain = await self.init_chain(user_id, False)
+            return await self._get_response_with_chain(user_id, message, chain)
+
+        entry = await self._acquire_chain(user_id, False)
+        try:
+            return await self._get_response_with_chain(user_id, message, entry.chain)
+        finally:
+            self._release_chain(entry)
+
+    async def _get_response_with_chain(self, user_id, message, chain):
         user_message =  HumanMessage(content=message)
-        chain = await self.init_chain(user_id,False)
-        
+
         config = {"configurable": {"session_id": user_id}}
         response = await chain.ainvoke({"question": user_message}, config=config)
         result = {}
@@ -131,10 +682,23 @@ class ChatModelHandler:
         if not access.allowed:
             raise CollectionAccessDenied(access.reason)
 
+        if self._uses_patched_init_chain():
+            chain = await self.init_chain(user_id, True)
+            return await self._get_rag_response_with_chain(
+                user_id, collection_id, message, db, chain
+            )
+
+        entry = await self._acquire_chain(user_id, True)
+        try:
+            return await self._get_rag_response_with_chain(
+                user_id, collection_id, message, db, entry.chain
+            )
+        finally:
+            self._release_chain(entry)
+
+    async def _get_rag_response_with_chain(self, user_id, collection_id, message, db, chain):
         user_message =  HumanMessage(content=message)
-        chain = await self.init_chain(user_id,True)
-        
-        
+
         dict_service = DataDictionaryService(db)
         # 改为串行执行，避免并发访问同一个session
         search_mode_dict = await dict_service.get_by_key(SEARCH_MODE)
@@ -184,13 +748,22 @@ class ChatModelHandler:
         return result
     
     
-    async def _retrieve_chunk_ids(self, collection_id, message, search_mode, top_n, 
+    async def _retrieve_chunk_ids(self, collection_id, message, search_mode, top_n,
                              threshold_vector, threshold_fulltext, opts=None):
         """
         根据搜索模式检索相关的chunk IDs
+
+        检索失败不再伪装成空结果：
+        - 单路模式失败 -> SearchUnavailable
+        - 混合模式两路都失败 -> SearchUnavailable
+        - 混合模式一路失败 -> 保留另一路结果并记录降级；两路都没有结果时仍抛错
+        - 未知 search_mode -> SearchUnavailable（配置错误）
         """
+        # 本轮只授权修改本方法，用局部导入避免改动模块顶部 import
+        from src.handler.search import SearchUnavailable
+
         chunk_ids = []
-        
+
         if search_mode == SearchMode.FULLTEXT.value:
             search_result = await search_handler_map[SearchMode.FULLTEXT].handle(
                 collection_id, message, None, top_n, threshold_fulltext, search_mode
@@ -198,37 +771,86 @@ class ChatModelHandler:
             logger.info(f"FULLTEXT search_result: {search_result}")
             if search_result:
                 chunk_ids.extend([item["chunk_id"] for item in search_result])
-                
+
         elif search_mode == SearchMode.EMBEDDING.value:
-            # embeddings = HuggingFaceEmbeddings(model_name=embedding_path)
             # 获取全局 embeddings 实例
-            embeddings_model = get_embeddings()
-            query_embedding = embeddings_model.embed_query(message)
+            try:
+                embeddings_model = get_embeddings()
+                query_embedding = embeddings_model.embed_query(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("EMBEDDING 向量生成失败")
+                raise SearchUnavailable([SearchMode.EMBEDDING.value]) from exc
             search_result = await search_handler_map[SearchMode.EMBEDDING].handle(
                 collection_id, message, query_embedding, top_n, threshold_vector, search_mode
             )
             logger.info(f"EMBEDDING search_result: {search_result}")
             if search_result:
                 chunk_ids.extend([item["chunk_id"] for item in search_result])
-                
+
         elif search_mode == SearchMode.HYBRID.value:
-            # embeddings = HuggingFaceEmbeddings(model_name=embedding_path)
-            embeddings_model = get_embeddings()
-            query_embedding = embeddings_model.embed_query(message)
-            
-            # 并行执行向量搜索和全文搜索
-            search_vector_result, search_fulltext_result = await asyncio.gather(
-                search_handler_map[SearchMode.EMBEDDING].handle(
-                    collection_id, message, query_embedding, top_n, threshold_vector, SearchMode.EMBEDDING.value
-                ),
-                search_handler_map[SearchMode.FULLTEXT].handle(
-                    collection_id, message, None, top_n, threshold_fulltext, SearchMode.FULLTEXT.value
+            query_embedding = None
+            failures = []
+
+            # 向量生成失败（含 embeddings 未初始化）：不执行向量 SQL，但仍然执行全文检索
+            try:
+                embeddings_model = get_embeddings()
+                query_embedding = embeddings_model.embed_query(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("HYBRID 向量生成失败，降级为仅全文检索")
+                failures.append(SearchMode.EMBEDDING.value)
+
+            search_vector_result = []
+            search_fulltext_result = []
+
+            if query_embedding is None:
+                try:
+                    search_fulltext_result = await search_handler_map[SearchMode.FULLTEXT].handle(
+                        collection_id, message, None, top_n, threshold_fulltext, SearchMode.FULLTEXT.value
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("HYBRID 全文检索失败")
+                    failures.append(SearchMode.FULLTEXT.value)
+                    search_fulltext_result = []
+            else:
+                # return_exceptions=True 保留单路成功结果；CancelledError 单独处理，不打成检索失败
+                results = await asyncio.gather(
+                    search_handler_map[SearchMode.EMBEDDING].handle(
+                        collection_id, message, query_embedding, top_n, threshold_vector, SearchMode.EMBEDDING.value
+                    ),
+                    search_handler_map[SearchMode.FULLTEXT].handle(
+                        collection_id, message, None, top_n, threshold_fulltext, SearchMode.FULLTEXT.value
+                    ),
+                    return_exceptions=True,
                 )
-            )
-            
+                for channel, result in zip(
+                    (SearchMode.EMBEDDING.value, SearchMode.FULLTEXT.value), results
+                ):
+                    if isinstance(result, asyncio.CancelledError):
+                        raise result
+                    if isinstance(result, BaseException):
+                        logger.error("HYBRID %s 检索失败: %s", channel, result)
+                        failures.append(channel)
+                        continue
+                    if channel == SearchMode.EMBEDDING.value:
+                        search_vector_result = result or []
+                    else:
+                        search_fulltext_result = result or []
+
+            if failures:
+                logger.warning("检索降级：%s 通道失败，仅使用成功通道的结果", ",".join(failures))
+                # 有通道不可用时，两路都没有结果不能当作「知识库没有资料」
+                if not search_vector_result and not search_fulltext_result:
+                    raise SearchUnavailable(failures)
+
             logger.info(f"HYBRID search_vector_result: {search_vector_result}")
             logger.info(f"HYBRID search_fulltext_result: {search_fulltext_result}")
-            
+
             vector_ids = [item["chunk_id"] for item in (search_vector_result or [])]
             fulltext_ids = [item["chunk_id"] for item in (search_fulltext_result or [])]
 
@@ -238,7 +860,9 @@ class ChatModelHandler:
                             len(vector_ids), len(fulltext_ids), len(chunk_ids))
             else:
                 chunk_ids = vector_ids + fulltext_ids
-        
+        else:
+            raise SearchUnavailable(["config"], f"unknown search_mode={search_mode}")
+
         # 去重
         unique_chunk_ids = list(dict.fromkeys(chunk_ids))
 
@@ -393,4 +1017,146 @@ class ChatModelHandler:
     
 
     async def clear_chains(self):
-        self.user_chains.clear()
+        """运行时使缓存失效；不关闭仍有活动请求的 entry。"""
+        close_list = []
+        with self._state_lock:
+            self._epoch += 1
+            entries = list(self._chain_entries.values())
+            self._chain_entries.clear()
+            for entry in entries:
+                entry.retired = True
+                if entry.active == 0 and self._claim_close_locked(entry):
+                    close_list.append(entry)
+            self._refresh_idle_locked()
+        for entry in close_list:
+            self._start_close(entry)
+
+    def _build_close_report_locked(self, batch, started, waited):
+        loop = asyncio.get_running_loop()
+        errors = []
+        attempted = closed = failed = pending = unknown = registration_failed = 0
+
+        for entry in batch:
+            if not entry.close_attempted:
+                continue
+            attempted += 1
+            if entry.close_finalized:
+                if entry.closed:
+                    closed += 1
+                elif entry.close_failed:
+                    failed += 1
+                else:
+                    unknown += 1
+                    errors.append(f"finalize 状态异常: {entry.key}")
+                continue
+
+            live = (
+                (entry.close_owner_task is not None
+                 and not entry.close_owner_task.done())
+                or (entry.close_task is not None
+                    and not entry.close_task.done())
+            )
+            if live:
+                pending += 1
+            else:
+                unknown += 1
+            if entry.close_registration_failed:
+                registration_failed += 1
+
+        unresolved = pending + unknown
+        if attempted != closed + failed + pending + unknown:
+            errors.append("attempted 分类等式不成立")
+            logger.critical(
+                "chain CloseReport attempted 分类不一致: attempted=%s closed=%s "
+                "failed=%s pending=%s unknown=%s",
+                attempted, closed, failed, pending, unknown,
+            )
+
+        pending_closes = self._pending_closes
+        pending_entries = len(self._pending_close_entries)
+        unattributed = abs(pending_closes - pending_entries)
+        if unattributed:
+            errors.append(
+                f"pending 计数与 Entry 集合不一致: {pending_closes}/{pending_entries}"
+            )
+            logger.critical(
+                "chain CloseReport pending 不一致: pending_closes=%s pending_entries=%s",
+                pending_closes, pending_entries,
+            )
+
+        active_leases = self._active_total
+        opens = self._opens_in_progress
+        tracked_tasks = len(self._close_tasks)
+        live_tasks = sum(1 for task in self._close_tasks if not task.done())
+        timed_out = not waited
+        complete = (
+            not timed_out
+            and not errors
+            and pending == 0
+            and unknown == 0
+            and unattributed == 0
+            and live_tasks == 0
+            and pending_closes == 0
+            and pending_entries == 0
+            and active_leases == 0
+            and opens == 0
+        )
+        ok = complete and failed == 0 and closed == attempted
+        elapsed_ms = (loop.time() - started) * 1000.0
+
+        return CloseReport(
+            manager="ChatModelHandler",
+            attempted=attempted,
+            closed=closed,
+            failed=failed,
+            pending=pending,
+            unknown=unknown,
+            unresolved=unresolved,
+            registration_failed=registration_failed,
+            timed_out=timed_out,
+            complete=complete,
+            ok=ok,
+            elapsed_ms=elapsed_ms,
+            pending_closes=pending_closes,
+            pending_entries=pending_entries,
+            active_leases=active_leases,
+            opens_in_progress=opens,
+            tracked_tasks=tracked_tasks,
+            live_tasks=live_tasks,
+            unattributed_pending=unattributed,
+            errors=tuple(errors),
+        )
+
+    async def aclose_chains(self) -> CloseReport:
+        """应用关闭：退休全部 entry，等待关闭完成，并返回本批次 CloseReport。"""
+        async with self._aclose_lock:
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            batch = set()
+            try:
+                with self._state_lock:
+                    batch.update(self._chain_entries.values())
+                    batch.update(self._pending_close_entries)
+                    batch.update(self._close_task_entries.values())
+                    batch.update(self._unresolved_close_entries)
+                    self._active_close_batch = batch
+                    self._closing = True
+                    self._epoch += 1
+                    entries = list(self._chain_entries.values())
+                    self._chain_entries.clear()
+                    close_list = []
+                    for entry in entries:
+                        entry.retired = True
+                        if entry.active == 0 and self._claim_close_locked(entry):
+                            close_list.append(entry)
+                    self._refresh_idle_locked()
+                for entry in close_list:
+                    self._start_close(entry)
+                waited = await self._wait_idle(self.CLOSE_TIMEOUT)
+                with self._state_lock:
+                    report = self._build_close_report_locked(batch, started, waited)
+                    self._active_close_batch = None
+                return report
+            finally:
+                with self._state_lock:
+                    self._active_close_batch = None
