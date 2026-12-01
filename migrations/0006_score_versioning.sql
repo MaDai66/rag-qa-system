@@ -16,8 +16,14 @@
 --    这是临时状态，不允许长期停留；回滚后须尽快重上前向修复。
 
 \set ON_ERROR_STOP on
+\if :{?langchat_demo}
+\else
+    \set langchat_demo false
+\endif
 
 BEGIN;
+
+SELECT set_config('langchat.demo_empty_0006', (:'langchat_demo')::boolean::text, true);
 
 -- ---------- 1) G1：外键改 RESTRICT ----------
 DO $$
@@ -128,11 +134,19 @@ BEGIN
     END IF;
 
     -- 数据量守卫：迁移不得改动业务数据
-    IF (SELECT count(*) FROM score_records WHERE version_status = 'approved') <> 4881 THEN
-        RAISE EXCEPTION '成绩记录数量异常';
-    END IF;
-    IF (SELECT count(*) FROM score_major_mappings) <> 21 THEN
-        RAISE EXCEPTION '映射数量异常';
+    IF current_setting('langchat.demo_empty_0006')::boolean THEN
+        IF current_database() <> 'langchat_demo'
+           OR EXISTS (SELECT 1 FROM score_records)
+           OR EXISTS (SELECT 1 FROM score_major_mappings) THEN
+            RAISE EXCEPTION '演示模式只允许在成绩和映射为空的 langchat_demo 使用';
+        END IF;
+    ELSE
+        IF (SELECT count(*) FROM score_records WHERE version_status = 'approved') <> 4881 THEN
+            RAISE EXCEPTION '成绩记录数量异常';
+        END IF;
+        IF (SELECT count(*) FROM score_major_mappings) <> 21 THEN
+            RAISE EXCEPTION '映射数量异常';
+        END IF;
     END IF;
 END $$;
 

@@ -164,16 +164,44 @@ done
 - 0010 增加 user.must_change_password 和学号绑定表，依赖 0002 的 score_students。
 - 0011 创建成绩 RBAC 权限与审计表，依赖 user。
 
-### 3. 0006 的数据量硬编码
+### 3. 空库演示（合成数据）
+
+准备 PostgreSQL 17 和 pgvector，新建独立数据库 `langchat_demo`。在新的检出目录复制 `conf.example.yaml` 为 `conf.yaml`，确认其中的 `db.url` 使用 `$PG_DATABASE_URL`。以下步骤使用演示数据库所有者执行。
+
+以下为 Bash 示例。将连接串中的密码换成演示数据库账号的密码，特殊字符按 URL 规则编码。
+
+```bash
+set -e
+uv sync --locked
+export PG_DATABASE_URL='postgresql+asyncpg://postgres:<password>@127.0.0.1:5432/langchat_demo'
+export PG_MIGRATION_URL='postgresql://postgres:<password>@127.0.0.1:5432/langchat_demo'
+
+psql "$PG_MIGRATION_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
+uv run --no-sync python scripts/init_db.py
+uv run --no-sync python scripts/migrate_add_auth.py
+for f in migrations/000[1-5]_*.sql; do
+  psql "$PG_MIGRATION_URL" -X -v ON_ERROR_STOP=1 -f "$f"
+done
+psql "$PG_MIGRATION_URL" -X -v ON_ERROR_STOP=1 -v langchat_demo=true -f migrations/0006_score_versioning.sql
+for f in migrations/000[7-9]_*.sql migrations/001[01]_*.sql; do
+  psql "$PG_MIGRATION_URL" -X -v ON_ERROR_STOP=1 -f "$f"
+done
+psql "$PG_MIGRATION_URL" -X -v ON_ERROR_STOP=1 -f scripts/seed_demo_scores.sql
+uv run --no-sync python scripts/set_password.py --user-id langchat_demo_admin --username demo_admin --role admin
+```
+
+启动项目后，用 `demo_admin` 登录即可查询「虚构甲」的演示成绩。通过 Agent 查询还需要按项目配置有效的模型密钥。初始化步骤针对新建演示库，导入合成数据后无需重跑迁移。
+
+### 4. 0006 的原始数据集校验
 
 `0006_score_versioning.sql` 当前写死了当前数据集的数量断言：
 
 - `score_records` 中 `version_status='approved'` 必须正好 **4881** 条；
 - `score_major_mappings` 必须正好 **21** 条。
 
-因此空库、不同数据集或尚未导入成绩/尚未生成映射的库不能直接执行通过。`0006` 失败时会回滚它自己的结构变更；如果 `0006` 从未成功执行过，`0002` 建立的 `score_records.student_id ON DELETE CASCADE` 会保留。在 `0006` 成功执行前，不要删除 `score_students` 行。这个迁移是当前数据集的迁移记录，不是通用数据集迁移框架。
+默认模式下，空库、不同数据集或尚未导入成绩/尚未生成映射的库不能直接执行通过。显式演示模式仅允许在成绩和映射表为空的 `langchat_demo` 使用，外键、算法登记和触发器等结构校验照常执行。`0006` 失败时会回滚它自己的结构变更；如果 `0006` 从未成功执行过，`0002` 建立的 `score_records.student_id ON DELETE CASCADE` 会保留。在 `0006` 成功执行前，不要删除 `score_students` 行。
 
-### 4. 迁移的重复执行限制
+### 5. 迁移的重复执行限制
 
 - `0001`：不可重复执行。`user_collection` 已存在时会主动 `RAISE EXCEPTION`。
 - `0002`、`0003`、`0004`、`0008`、`0010`、`0011`：正常状态下可重复执行。`0003` 重跑只会为新的原始专业补 pending 映射，不会改已有映射。
@@ -183,13 +211,13 @@ done
 - `0009`：正常状态下重跑会跳过已回填的 `canonical_definition`；如果该列为 `NULL` 且上一次执行的不可变触发器仍存在，重跑会被触发器拒绝。
 - `0010`、`0011`：可重复执行。
 
-### 5. 结构变更边界
+### 6. 结构变更边界
 
 `0002-0011` 不会直接删除旧表或成绩数据，但不全是纯新增结构：`0006` 替换 `score_records.student_id` 外键（CASCADE → RESTRICT），`0007` 调整算法版本默认状态，`0008/0009` 替换触发器和函数，`0009` 新增并回填 `canonical_definition`。迁移中没有实际执行的 `DELETE`、`TRUNCATE`、`DROP TABLE`、`DROP COLUMN` 或 `GRANT`。
 
 已有数据库升级前先做全量备份，只执行尚未应用的迁移，不要直接套用 `for f in migrations/0*.sql`；已有 `user_collection` 时跳过 `0001`，已有审核映射时不要重跑 `0005`，数据量不是 4881/21 时不要重跑 `0006`。旧库如果 `user` 表还没有 username/password_hash/role/status，先用 DDL 账号补齐这些列，并确保 `uk_user_username` 存在（可参考/执行 `scripts/migrate_add_auth.py`）。
 
-### 6. 关于 for f in migrations/0*.sql
+### 7. 关于 for f in migrations/0*.sql
 
 不要直接使用这个循环。它只针对当前数据集的全新空库，不适用于已有数据库升级，也不是通用迁移框架。即使全新库，循环也会在 0003 之前执行完全部迁移，而 0003 需要先导入成绩、0006 需要 4881/21，因此裸循环会在 0006 失败。请按第 2 节逐条执行；已有库只执行缺失编号。
 
