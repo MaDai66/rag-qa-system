@@ -34,8 +34,7 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     try:
         db = async_session()
         yield db
-    except Exception as e:
-        print(f"数据操作错误: {e}")
+    except Exception:
         if db and db.in_transaction():  # 如果存在未完成的事务，则回滚
             await db.rollback()
         # 必须抛出去。吞掉的话 FastAPI 只会看到「Response not awaited」，
