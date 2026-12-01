@@ -6,7 +6,7 @@
   student_id / student_name 是「查询目标」，不是调用者身份，权限仍由服务端上下文判定。
 - 权限：与 src/core/score_permission_deps.py 同一套规则（admin 全放行，member 查 score_user_permissions）。
 - 算法门禁：与成绩路由一致，趋势/排名/统计类工具先调 require_algo_verified()。
-- 来源：只有个人成绩能按记录准确关联（source_version / source_file / source_sheet / source_row）；
+- 来源：成绩记录只展示可确认的工作表和行号；
   排名与统计是跨学生聚合，无法逐条关联来源，因此不返回任何批次或文件信息。
 """
 import asyncio
@@ -245,19 +245,27 @@ async def _sources_by_semester(ctx: ToolContext, student_id: str) -> dict[str, d
             sources[code] = {}
             continue
         sources[code] = {
-            "source_version": row.get("source_version"),
-            "source_file": row.get("source_file"),
             "source_sheet": row.get("source_sheet"),
             "source_row": row.get("source_row"),
         }
     return {code: src for code, src in sources.items() if src}
 
 
-def _with_source(record: dict, sources: dict[str, dict]) -> dict:
+def _with_source(ctx: ToolContext, record: dict, sources: dict[str, dict]) -> dict:
     if not isinstance(record, dict):
         return record
-    source = sources.get(record.get("semester_code"))
-    return {**record, "source": source} if source else record
+    semester = record.get("semester_code")
+    source = sources.get(semester)
+    if not source:
+        return record
+    sheet, row = source["source_sheet"], source["source_row"]
+    if not isinstance(sheet, str) or not sheet.strip() or type(row) is not int or row < 1:
+        return record
+    ctx.score_sources[(semester, sheet, row)] = {
+        "semester_code": semester,
+        **source,
+    }
+    return {**record, "source": source}
 
 
 # ---------- 个人：本人成绩 ----------
@@ -287,7 +295,7 @@ async def _run_scores(ctx: ToolContext, semester_code: str) -> str:
                 )
             sources = await _sources_by_semester(ctx, student_id)
             return ToolOutcome(
-                _dump({"record": _with_source(record, sources)}),
+                _dump({"record": _with_source(ctx, record, sources)}),
                 f"本人 {code} 成绩",
             )
 
@@ -301,7 +309,7 @@ async def _run_scores(ctx: ToolContext, semester_code: str) -> str:
         return ToolOutcome(
             _dump({
                 "student": profile.get("student"),
-                "records": [_with_source(r, sources) for r in records],
+                "records": [_with_source(ctx, r, sources) for r in records],
             }),
             f"本人 {len(records)} 个学期成绩",
         )
@@ -331,7 +339,7 @@ async def _run_gpa_trend(ctx: ToolContext) -> str:
             return ToolOutcome("没有找到本人的 GPA 记录。", "无 GPA 数据", ok=False)
         sources = await _sources_by_semester(ctx, student_id)
         return ToolOutcome(
-            _dump({"rows": [_with_source(r, sources) for r in rows]}),
+            _dump({"rows": [_with_source(ctx, r, sources) for r in rows]}),
             f"GPA 趋势 {len(rows)} 个学期",
         )
 
@@ -360,7 +368,7 @@ async def _run_ranking_trend(ctx: ToolContext) -> str:
             return ToolOutcome("没有找到本人的排名趋势记录。", "无排名数据", ok=False)
         sources = await _sources_by_semester(ctx, student_id)
         return ToolOutcome(
-            _dump({"rows": [_with_source(r, sources) for r in rows]}),
+            _dump({"rows": [_with_source(ctx, r, sources) for r in rows]}),
             f"排名趋势 {len(rows)} 个学期",
         )
 
@@ -414,6 +422,9 @@ async def _run_student_scores(ctx: ToolContext, student_id: str, student_name: s
                     ctx.verified_student_ids.update(
                         str(m["student_id"]) for m in matches if m.get("student_id")
                     )
+                    await ScoreService(ctx.db).audit(
+                        ctx.user_id, "agent_cross_student_ambiguous", result_count=len(matches)
+                    )
                     return ToolOutcome(
                         _dump({
                             "ambiguous": True,
@@ -447,7 +458,7 @@ async def _run_student_scores(ctx: ToolContext, student_id: str, student_name: s
             sources = await _sources_by_semester(ctx, target)
             payload = {
                 "student_id": target,
-                "record": _with_source(record, sources),
+                "record": _with_source(ctx, record, sources),
                 "scope": "self" if is_self else "other_student",
             }
             summary = f"{'本人' if is_self else '跨学生'} {code} 成绩"
@@ -462,7 +473,7 @@ async def _run_student_scores(ctx: ToolContext, student_id: str, student_name: s
             sources = await _sources_by_semester(ctx, target)
             payload = {
                 "student": profile.get("student"),
-                "records": [_with_source(r, sources) for r in records],
+                "records": [_with_source(ctx, r, sources) for r in records],
                 "scope": "self" if is_self else "other_student",
             }
             summary = f"{'本人' if is_self else '跨学生'} {count} 个学期成绩"

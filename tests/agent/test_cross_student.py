@@ -232,7 +232,7 @@ def test_duplicate_name_with_cross_returns_candidates():
         assert len(data["candidates"]) == 2
         assert "student_id 查询" in data["hint"]
         assert calls["profile"] == [] and calls["semester"] == []
-        assert calls["audit"] == []
+        assert calls["audit"] == [("u-1", "agent_cross_student_ambiguous", None, 2, True)]
         assert ctx.trace[-1]["ok"] is True
 
 
@@ -314,9 +314,12 @@ def test_source_included_when_available():
                 "source_file": "a.xlsx", "source_sheet": "S", "source_row": 3}]
     with patched(perms=["score:personal", "score:cross_student"], bound="self-1",
                  profile=PROFILE, records=records) as calls:
-        out, _ = call_tool({"student_id": "20230001"})
+        out, ctx = call_tool({"student_id": "20230001"})
         src = json.loads(out)["records"][0]["source"]
-        assert src["source_file"] == "a.xlsx" and src["source_row"] == 3
+        assert src == {"source_sheet": "S", "source_row": 3}
+        assert list(ctx.score_sources.values()) == [
+            {"semester_code": "2025-2026-1", **src}
+        ]
 
 
 @with_restore

@@ -153,6 +153,7 @@ class AgentHandler:
             if (not called_score_tool or not request_was_used or
                     not mentioned_ids.issubset(ctx.verified_student_ids)):
                 content = "本次未能通过成绩查询工具核实目标学生信息，请稍后重试或提供准确学号。"
+                ctx.score_sources.clear()
                 persist = False
 
         if persist:
@@ -305,6 +306,7 @@ class AgentHandler:
         return {
             "content": content,
             "file_info_list": ctx.file_info_list(),
+            "score_sources": list(ctx.score_sources.values()),
             "tool_trace": ctx.trace,
         }
 

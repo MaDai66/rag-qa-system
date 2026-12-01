@@ -135,6 +135,7 @@ async function send() {
       content,
       blocks: parseBlocks(content),
       sources: res?.file_info_list || [],
+      scoreSources: currentMode === 'agent' ? (res?.score_sources || []) : [],
       trace: currentMode === 'agent' ? (res?.tool_trace || []) : [],
     })
   } catch (e) {
@@ -211,6 +212,15 @@ onMounted(loadHistory)
                 </span>
                 <span v-if="formatMs(t.elapsed_ms)" class="trace-ms">{{ formatMs(t.elapsed_ms) }}</span>
                 <span v-if="t.summary" class="trace-summary">{{ t.summary }}</span>
+              </li>
+            </ul>
+          </div>
+
+          <div v-if="m.scoreSources?.length" class="sources">
+            <span class="sources-label">成绩来源</span>
+            <ul>
+              <li v-for="(s, j) in m.scoreSources" :key="j">
+                {{ s.semester_code }} · 成绩导入记录 · 工作表 {{ s.source_sheet }} · 第 {{ s.source_row }} 行
               </li>
             </ul>
           </div>

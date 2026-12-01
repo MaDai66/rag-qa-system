@@ -56,6 +56,7 @@ class ToolContext:
     authorized_collections: list[dict] = field(default_factory=list)
     # chunk_id -> {file_id, file_name, chunk_id[, collection_id, collection_name]}
     sources: dict[str, dict] = field(default_factory=dict)
+    score_sources: dict[tuple[str, str, int], dict] = field(default_factory=dict)
     trace: list[dict] = field(default_factory=list)
     # 本轮成绩工具实际确认过的学号；用于阻止模型输出工具未返回的学号。
     verified_student_ids: set[str] = field(default_factory=set)
