@@ -34,7 +34,8 @@ sys.path.insert(0, str(LANGCHAT))
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.config.loader import load_yaml_config
+from tests.db_config import test_db_url
+from tests.db_isolation import redirect_app_db
 from src.models.ai_ext_message import AiExtMessage
 from src.models.chunk import Chunk
 from src.models.collection import Collection
@@ -117,7 +118,6 @@ async def setup(maker):
 
 async def run_l1(handler):
     """L1：直接调两路检索 handler（真实 SQL），验证 collection_id 下推隔离。"""
-    from src.main import app  # noqa: F401  导入即初始化 pg_db 引擎（不连库、不跑 lifespan）
     from src.handler.search import SearchMode, search_handler_map
 
     import src.handler.chat_model_handler as chm
@@ -363,9 +363,16 @@ def sync_zero_residue(url: str):
             "SELECT count(*) FROM ai_ext_message WHERE run_id LIKE 'b2b_fake_%%'") == 0)
 
 
+async def run_redirected(maker, url, handler):
+    """L1/L2 都在 app 和全局 pg_db 已重定向到 langchat_test 的上下文内执行。"""
+    from src.main import app
+    async with redirect_app_db(app, maker, url):
+        await run_l1(handler)
+        return await run_l2(maker)
+
+
 async def main():
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]  # 含口令，绝不打印
+    url = test_db_url()
     engine = create_async_engine(url, pool_pre_ping=True)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     fake_chain = None
@@ -373,8 +380,7 @@ async def main():
         await setup(maker)
         from src.handler.chat_model_handler import ChatModelHandler
         handler = ChatModelHandler()
-        await run_l1(handler)
-        fake_chain = await run_l2(maker)
+        fake_chain = await run_redirected(maker, url, handler)
     finally:
         try:
             await cleanup(maker, fake_chain)
@@ -384,8 +390,7 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    sync_zero_residue(conf["db"]["url"])
+    sync_zero_residue(test_db_url())
     fails = [ok for ok in results if not ok]
     print(f"\n{len(results) - len(fails)}/{len(results)} 通过")
     sys.exit(1 if fails else 0)

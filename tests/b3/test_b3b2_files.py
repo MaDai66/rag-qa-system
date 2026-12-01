@@ -23,7 +23,8 @@ sys.path.insert(0, str(LANGCHAT))
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.config.loader import load_yaml_config
+from tests.db_config import test_db_url
+from tests.db_isolation import redirect_app_db
 from src.core.security import hash_password
 from src.models.collection import Collection
 from src.models.file import File
@@ -43,8 +44,7 @@ async def setup():
     import src.core.auth_config as auth_config
     from src.services.data_dictionary_service import DataDictionaryService
 
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]
+    url = test_db_url()
     engine = create_async_engine(url)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     col_a, col_b = uuid4(), uuid4()
@@ -93,16 +93,15 @@ def sync_cleanup(url: str, ids: list):
         check("清理后虚拟数据归零", left == 0)
 
 
-async def run_api(col_a, col_b, file_a, file_b):
-    import httpx2
+async def _run_api_body(col_a, col_b, file_a, file_b, app):
+    import httpx
     from src.core.security import create_token
-    from src.main import app
 
     member_h = {"Authorization": f"Bearer {create_token(MEMBER, 'b3b2', 'member')}"}
     admin_h = {"Authorization": f"Bearer {create_token('4f6044d0-68c2-4058-97c2-c92360a1647c', 'b3b2', 'admin')}"}
 
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         # 授权 colA
         r = await client.post("/api/v1/grants/", headers=admin_h, json={
             "user_id": MEMBER, "collection_id": col_a, "permission": "read"})
@@ -166,12 +165,23 @@ async def run_api(col_a, col_b, file_a, file_b):
               r.status_code == 403 and r.json().get("message") == "无权访问该知识库")
 
 
+async def run_api(col_a, col_b, file_a, file_b, url):
+    """创建测试库 engine，把 app 和全局 pg_db 重定向到 langchat_test。"""
+    engine = create_async_engine(url)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        from src.main import app
+        async with redirect_app_db(app, maker, url):
+            await _run_api_body(col_a, col_b, file_a, file_b, app)
+    finally:
+        await engine.dispose()
+
+
 if __name__ == "__main__":
     ids = asyncio.run(setup())
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]
+    url = test_db_url()
     try:
-        asyncio.run(run_api(*ids))
+        asyncio.run(run_api(*ids, url=url))
     finally:
         sync_cleanup(url, ids)
     fails = [ok for ok in results if not ok]

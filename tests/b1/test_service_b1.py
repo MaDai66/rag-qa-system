@@ -19,14 +19,15 @@ sys.path.insert(0, str(LANGCHAT))
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.config.loader import load_yaml_config
+from tests.db_config import test_db_url
 from src.models.collection import Collection
 from src.models.user import User
 from src.models.user_collection import UserCollection
 from src.services.collection_auth import CollectionAuthService
 
-TEMP_USER = "b1_test_member"
-TEMP_USER2 = "b1_test_member2"
+TEST_ADMIN = f"t_{uuid4().hex[:24]}"
+TEMP_USER = f"t_{uuid4().hex[:24]}"
+TEMP_USER2 = f"t_{uuid4().hex[:24]}"
 TEMP_COL = uuid4()
 TEMP_COL2 = uuid4()
 
@@ -39,12 +40,14 @@ def check(name, cond):
 
 
 async def main():
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]  # 含口令，绝不打印
+    url = test_db_url()
     engine = create_async_engine(url, pool_pre_ping=True)
     maker = async_sessionmaker(engine, expire_on_commit=False)
+    admin_id = TEST_ADMIN
+    created = False
     try:
         async with maker() as db:
+            db.add(User(id=TEST_ADMIN, username=TEST_ADMIN, name="合成测试管理员", role="admin"))
             db.add_all([
                 User(id=TEMP_USER, name="b1临时测试账号", username=TEMP_USER,
                      password_hash="b1_fake_hash", role="member", status=1),
@@ -56,14 +59,12 @@ async def main():
                            create_time=datetime.now(timezone.utc)),
             ])
             await db.commit()
+        created = True
 
         async with maker() as db:
             svc = CollectionAuthService(db)
 
-            # 1 admin 全局放行（真实 admin 账号，只做布尔断言，不打印任何字段值）
-            admin_id = (await db.execute(
-                select(User.id).where(User.role == "admin")
-            )).scalar_one_or_none()
+            # 1 admin 全局放行（合成 admin 账号，只做布尔断言，不打印任何字段值）
             r = await svc.can_access(admin_id, TEMP_COL) if admin_id else None
             check("admin 对任意存在知识库全局放行", r is not None and r.allowed and r.reason == "admin")
 
@@ -72,8 +73,8 @@ async def main():
             check("member 未授权不能访问", (not r.allowed) and r.reason == "no_read_grant")
 
             # 3 member 获 read 授权后可通过
-            created = await svc.grant_read(TEMP_USER, TEMP_COL)
-            check("首次授予返回 created(True)", created is True)
+            granted = await svc.grant_read(TEMP_USER, TEMP_COL)
+            check("首次授予返回 created(True)", granted is True)
             r = await svc.can_access(TEMP_USER, TEMP_COL)
             check("member read 授权后可访问", r.allowed and r.reason == "granted")
 
@@ -122,25 +123,28 @@ async def main():
             )).scalar()
             check("admin 无任何授权行", admin_rows == 0)
 
-        # 清理：只删本测试创建的临时行（FK 级联自动清授权行）
-        async with maker() as db:
-            await db.execute(delete(Collection).where(Collection.uuid.in_([TEMP_COL, TEMP_COL2])))
-            await db.execute(delete(User).where(User.id.in_([TEMP_USER, TEMP_USER2])))
-            await db.commit()
-            left_grants = (await db.execute(
-                select(func.count()).select_from(UserCollection).where(
-                    UserCollection.user_id.in_([TEMP_USER, TEMP_USER2])
-                )
-            )).scalar()
-            left_users = (await db.execute(
-                select(func.count()).select_from(User).where(User.id.in_([TEMP_USER, TEMP_USER2]))
-            )).scalar()
-            left_cols = (await db.execute(
-                select(func.count()).select_from(Collection).where(Collection.uuid.in_([TEMP_COL, TEMP_COL2]))
-            )).scalar()
-            check("清理后临时数据归零", left_grants == 0 and left_users == 0 and left_cols == 0)
     finally:
-        await engine.dispose()
+        try:
+            if created:
+                # 清理：只删本测试创建的临时行（FK 级联自动清授权行）
+                async with maker() as db:
+                    await db.execute(delete(Collection).where(Collection.uuid.in_([TEMP_COL, TEMP_COL2])))
+                    await db.execute(delete(User).where(User.id.in_([TEMP_USER, TEMP_USER2, TEST_ADMIN])))
+                    await db.commit()
+                    left_grants = (await db.execute(
+                        select(func.count()).select_from(UserCollection).where(
+                            UserCollection.user_id.in_([TEMP_USER, TEMP_USER2, TEST_ADMIN])
+                        )
+                    )).scalar()
+                    left_users = (await db.execute(
+                        select(func.count()).select_from(User).where(User.id.in_([TEMP_USER, TEMP_USER2, TEST_ADMIN]))
+                    )).scalar()
+                    left_cols = (await db.execute(
+                        select(func.count()).select_from(Collection).where(Collection.uuid.in_([TEMP_COL, TEMP_COL2]))
+                    )).scalar()
+                    check("清理后临时数据归零", left_grants == 0 and left_users == 0 and left_cols == 0)
+        finally:
+            await engine.dispose()
 
     fails = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(fails)}/{len(results)} 通过")

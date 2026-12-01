@@ -13,7 +13,6 @@ auth_secret：从 data_dictionary 读取后写入模块缓存（与 init_secret 
 """
 import asyncio
 import sys
-import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -21,15 +20,18 @@ from uuid import uuid4
 LANGCHAT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(LANGCHAT))
 
-from sqlalchemy import func, select
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.config.loader import load_yaml_config
+from tests.db_config import test_db_url
+from tests.db_isolation import redirect_app_db
 from src.models.collection import Collection
 from src.models.user import User
 from src.models.user_collection import UserCollection
 
-TEMP_USER = "b1_api_member"
+TEST_ADMIN = f"t_{uuid4().hex[:24]}"
+TEST_MEMBER = f"t_{uuid4().hex[:24]}"
+TEMP_USER = f"t_{uuid4().hex[:24]}"
 TEMP_COL = uuid4()
 
 results = []
@@ -42,28 +44,23 @@ def check(name, cond):
 
 async def setup():
     """读密钥到模块缓存 + 取 admin/member 的 id + 建临时数据（独立引擎，只在本事件循环用）。"""
+    import secrets
     import src.core.auth_config as auth_config
-    from src.services.data_dictionary_service import DataDictionaryService
 
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]  # 含口令，绝不打印
+
+    url = test_db_url()
     engine = create_async_engine(url)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with maker() as db:
-            record = await DataDictionaryService(db).get_by_key(auth_config.AUTH_SECRET_KEY)
-            assert record is not None and record.value, "data_dictionary 无 auth_secret"
-            auth_config._secret = record.value.encode("utf-8")
+            auth_config._secret = secrets.token_bytes(32)
 
-            admin_id = (await db.execute(
-                select(User.id).where(User.role == "admin")
-            )).scalar_one_or_none()
-            member_id = (await db.execute(
-                select(User.id).where(User.role == "member")
-            )).scalar_one_or_none()
-            assert admin_id is not None, "库中无 admin 账号"
-            assert member_id is not None, "库中无 member 账号"
+            admin_id = TEST_ADMIN
+            member_id = TEST_MEMBER
 
+
+            db.add(User(id=TEST_ADMIN, username=TEST_ADMIN, name="合成测试管理员", role="admin"))
+            db.add(User(id=TEST_MEMBER, username=TEST_MEMBER, name="合成普通账号", role="member"))
             db.add(User(id=TEMP_USER, name="b1接口临时账号", username=TEMP_USER,
                         password_hash="b1_fake_hash", role="member", status=1))
             db.add(Collection(uuid=TEMP_COL, name="b1接口临时知识库",
@@ -77,9 +74,8 @@ async def setup():
 def sync_cleanup(url: str):
     """同步 psycopg 清理临时数据 + 数量断言（与 TestClient 的事件循环无交集）。"""
     import psycopg
-    parsed = urllib.parse.urlparse(url)
-    conn_str = (f"user={parsed.username} password={parsed.password} "
-                f"host={parsed.hostname} port={parsed.port} dbname={parsed.path.lstrip('/')}")
+    from src.db.pg_db import _build_psycopg_conninfo
+    conn_str = _build_psycopg_conninfo(url)
     with psycopg.connect(conn_str, autocommit=True) as conn:
         grant_rows = conn.execute(
             "SELECT count(*) FROM user_collection WHERE user_id = %s OR collection_id = %s",
@@ -87,7 +83,7 @@ def sync_cleanup(url: str):
         ).fetchone()[0]
         check("接口测试结束后临时授权行数为 0", grant_rows == 0)
         conn.execute("DELETE FROM collection WHERE uuid = %s", (TEMP_COL,))
-        conn.execute('DELETE FROM "user" WHERE id = %s', (TEMP_USER,))
+        conn.execute('DELETE FROM "user" WHERE id IN (%s, %s, %s)', (TEMP_USER, TEST_ADMIN, TEST_MEMBER))
         left = conn.execute(
             "SELECT count(*) FROM user_collection WHERE user_id = %s OR collection_id = %s",
             (TEMP_USER, TEMP_COL),
@@ -95,16 +91,15 @@ def sync_cleanup(url: str):
         check("清理后临时数据归零", left == 0)
 
 
-async def run_api(admin_id: str, member_id: str, url: str):
+async def _run_api_body(admin_id: str, member_id: str, app):
     """httpx AsyncClient + ASGITransport：所有请求跑在同一个事件循环里。
 
     不用 TestClient：新版 starlette 的 TestClient 每个请求新建一个 portal 事件循环，
     asyncpg 连接池绑定第一个请求的循环，第二个请求复用连接必炸（proactor=None）。
     ASGITransport 不跑 lifespan（不启动调度器、不加载 bge），与运行中的后端互不干扰。
     """
-    import httpx2
+    import httpx
     from src.core.security import create_token
-    from src.main import app  # 导入即建 engine（不连库）；db url 日志行由运行方 grep 过滤
 
     admin_h = {"Authorization": f"Bearer {create_token(admin_id, 'b1_test_admin', 'admin')}"}
     member_h = {"Authorization": f"Bearer {create_token(member_id, 'b1_test_member', 'member')}"}
@@ -113,8 +108,8 @@ async def run_api(admin_id: str, member_id: str, url: str):
     base = "/api/v1/grants"
     col = str(TEMP_COL)
 
-    transport = httpx2.ASGITransport(app=app)
-    async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
 
         # 1 未登录 → 401
         r = await client.post(base + "/", json={"user_id": TEMP_USER, "collection_id": col, "permission": "read"})
@@ -201,10 +196,21 @@ async def run_api(admin_id: str, member_id: str, url: str):
         check(f"回归: member 调用 GET /auth/me 仍 200 (实际 {r.status_code})", r.status_code == 200)
 
 
+async def run_api(admin_id: str, member_id: str, url: str):
+    """创建测试库 engine，把 app 和全局 pg_db 重定向到 langchat_test。"""
+    engine = create_async_engine(url)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        from src.main import app
+        async with redirect_app_db(app, maker, url):
+            await _run_api_body(admin_id, member_id, app)
+    finally:
+        await engine.dispose()
+
+
 if __name__ == "__main__":
     admin_id, member_id = asyncio.run(setup())
-    conf = load_yaml_config(str(LANGCHAT / "conf.yaml"))
-    url = conf["db"]["url"]
+    url = test_db_url()
     try:
         asyncio.run(run_api(admin_id, member_id, url))
     finally:
