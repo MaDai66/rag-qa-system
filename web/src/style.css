@@ -500,6 +500,30 @@ button {
   margin: 14px 0;
 }
 
+.rt-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0 0 10px;
+}
+
+.rt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.rt-table th,
+.rt-table td {
+  border: 1px solid var(--line-soft);
+  padding: 6px 10px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rt-table th {
+  background: var(--bg-soft);
+}
+
 .msg-body > :last-child {
   margin-bottom: 0;
 }

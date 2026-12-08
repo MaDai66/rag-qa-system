@@ -144,7 +144,12 @@ class AgentHandler:
 
         # 成绩查询属于受权限保护的数据：姓名/学号查询若未实际调用跨学生工具，
         # 不采信模型文本；回答中的学号也必须来自本轮工具结果。
-        if _requests_other_student_scores(text):
+        if ctx.ranking_requested or _PUBLIC_RANKING.search(text):
+            content = _render_rankings(ctx.ranking_results)
+            final_message = AIMessage(content=content)
+            ctx.score_sources.clear()
+            persist = bool(ctx.ranking_results)
+        elif _requests_other_student_scores(text):
             called_score_tool = any(
                 item.get("tool") == "get_student_scores" for item in ctx.trace
             )
@@ -339,6 +344,45 @@ def _requested_student_id(text: str) -> str | None:
     """提取本轮明确给出的学号，供最终回答与工具实参核对。"""
     match = re.search(r"(?<!\d)(\d{12})(?!\d)", text or "")
     return match.group(1) if match else None
+
+
+_PUBLIC_RANKING = re.compile(r"排行榜|排名榜|全校[^。！？\n]*排名|各年级[^。！？\n]*排名|前\s*(?:\d+|[一二三四五六七八九十百]+)\s*名")
+
+
+def _render_rankings(results: list[dict]) -> str:
+    """只使用本轮脱敏结果，避免模型把历史中的身份写进排名。"""
+    if not results:
+        return "本次未取得可展示的排名。请确认学期、筛选条件和排名查询权限。"
+
+    def cell(value) -> str:
+        if value is None:
+            return "—"
+        return " ".join(str(value).split()).replace("|", r"\|").replace("*", r"\*")
+
+    sections = []
+    for data in results:
+        rows = data.get("items") or []
+        semester = cell(data.get("semester", {}).get("code"))
+        score_key = "gpa" if data.get("metric") == "gpa" else "total_score"
+        label = "GPA" if score_key == "gpa" else "综合测评总分"
+        heading = f"**{semester} 学期排名（{label}）**"
+        if not rows:
+            sections.append(f"{heading}\n\n本次没有匹配的排名记录。")
+            continue
+        table = ["| 名次 | 姓名（脱敏） | 专业 | 年级 | " + label + " |",
+                 "| --- | --- | --- | --- | --- |"]
+        for row in rows:
+            name = row.get("student_name") or ""
+            masked = name if re.fullmatch(r"[^\s*]?\*+", name) else "匿名"
+            values = (row.get("rank"), masked, row.get("effective_major"), row.get("grade"),
+                      row.get(score_key))
+            table.append("| " + " | ".join(map(cell, values)) + " |")
+        sections.append("\n\n".join([
+            heading,
+            f"本次显示 {len(rows)} 条，共 {cell(data.get('total'))} 条。各专业和年级分别排名。",
+            "\n".join(table),
+        ]))
+    return "\n\n".join(sections)
 
 
 def _requested_student_name(text: str) -> str | None:

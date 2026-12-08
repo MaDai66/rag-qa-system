@@ -61,6 +61,8 @@ class ToolContext:
     # 本轮成绩工具实际确认过的学号；用于阻止模型输出工具未返回的学号。
     verified_student_ids: set[str] = field(default_factory=set)
     # 本轮工具收到的查询目标，用于防止旧历史把上一轮目标带入本轮。
+    ranking_requested: bool = False
+    ranking_results: list[dict] = field(default_factory=list)
     student_id_inputs: set[str] = field(default_factory=set)
     student_name_inputs: set[str] = field(default_factory=set)
     tool_calls: int = 0

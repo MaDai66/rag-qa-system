@@ -513,6 +513,7 @@ async def _run_rankings(ctx, semester_code, metric, major, grade, limit, offset)
         return "limit 和 offset 必须是整数。"
     limit_v = min(max(limit_v, 1), MAX_RANKING_LIMIT)
     offset_v = min(max(offset_v, 0), MAX_OFFSET)
+    ctx.ranking_requested = True
 
     async def body() -> ToolOutcome:
         perms = await _permission_set(ctx)
@@ -530,6 +531,7 @@ async def _run_rankings(ctx, semester_code, metric, major, grade, limit, offset)
             return ToolOutcome(f"学期 {code} 不存在。", f"未找到学期 {code}", ok=False)
 
         items = data.get("items") or []
+        ctx.ranking_results.append(data)
         return ToolOutcome(
             _dump(data),
             f"{code} {metric_v} 排名：返回 {len(items)} 条，共 {data.get('total')} 条",
