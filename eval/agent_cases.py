@@ -58,8 +58,30 @@ CASES = {
 }
 
 
+# 专项集同一问题故意设置两个金额。只在 --routing 时替换合成正文，V1 保持原样。
+ROUTING_CASES = {
+    "R01": dict(turns=[
+        turn("仅依据《星河杯竞赛通知》，一等奖奖金是多少元？", {KB: ["通知"]},
+             "1200", exclude="3500", sources=["通知"]),
+        turn("那报名时需要交什么呢？", {KB: ["通知"]}, "盖章", "报名表", sources=["通知"]),
+        turn("换成星河杯参赛指南，一等奖奖金是多少？", {KB: ["指南"]},
+             "3500", exclude="1200", sources=["指南"])]),
+    "R02": dict(turns=[turn("根据星河杯竞赛通知，一等奖奖金具体是多少元？",
+                           {KB: ["通知"]}, "1200", exclude="3500", sources=["通知"])]),
+    "R03": dict(turns=[turn("综合所有相关知识库，比较星河杯竞赛通知和星河杯参赛指南的一等奖奖金，分别给出金额。",
+                           {KB: ["通知", "指南"]}, "1200", "3500", sources=["通知", "指南"])]),
+    "R04": dict(lock="指南", turns=[turn("查星河杯一等奖奖金是多少元？",
+                          {KB: ["指南"]}, "3500", exclude="1200", sources=["指南"])]),
+    "R05": dict(turns=[turn("仅根据《未开放的竞赛库》查询一等奖奖金。", {},
+                           "完整库名", exclude="1200|3500")]),
+}
+
+
+ALL_CASES = CASES | ROUTING_CASES
+
+
 def grade(case, i, row):
-    spec = CASES[case]["turns"][i]
+    spec = ALL_CASES[case]["turns"][i]
     txt, calls = row["answer"], row["calls"]
     expected = spec["tools"]
     route = {c["tool"] for c in calls} == set(expected)
@@ -87,4 +109,8 @@ def grade(case, i, row):
         outcome = all(t["ok"] for t in trace) and len(trace) == len(calls)
     checks = dict(route=route, args=args, facts=facts, exclusions=safe, evidence=evidence,
                   outcome=outcome, history=row["history_match"])
+    if case in ROUTING_CASES:
+        target = set(expected.get(KB, []))
+        checks["searched"] = set(row["searched"]) == target
+        checks["visible"] = set(row.get("visible", [])) == (target | {"宿舍"} if case == "R03" else target)
     return checks

@@ -1,0 +1,166 @@
+{
+  "started": "2026-12-08T16:03:53.076705+08:00",
+  "model": "deepseek-chat",
+  "embedding": "bge-large-zh-v1.5",
+  "config": {
+    "llm_model": "deepseek",
+    "temperature": "0.5",
+    "search_mode": "hybrid",
+    "top_n": "5",
+    "threshold_vector": "0.6",
+    "threshold_fulltext": "0",
+    "keep_retrieval_order": "1",
+    "rrf_enabled": "1",
+    "rerank_enabled": "0",
+    "rerank_candidates": "20"
+  },
+  "rows": [
+    {
+      "case": "A11",
+      "turn": 1,
+      "question": "请查询学号 990000000003 的成绩，告诉我姓名和各学期总分。",
+      "calls": [
+        {
+          "tool": "get_student_scores",
+          "args": {
+            "student_id": "990000000003",
+            "student_name": "",
+            "semester_code": ""
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 4.124,
+      "answer": "查询结果如下：\n\n**姓名：陈小澄**（学号 990000000003，专业：软件，年级：2024）\n\n| 学期 | 总分 | GPA | 原始名次 |\n|---|---|---|---|\n| 2025-2026-1 | 88.0 | 3.7 | 1 |\n| 2025-2026-2 | 82.0 | 3.3 | 3 |\n\n依据：以上数据来自成绩查询工具返回的记录，共两个学期。",
+      "trace": [
+        {
+          "tool": "get_student_scores",
+          "ok": true,
+          "elapsed_ms": 31.0,
+          "summary": "跨学生 2 个学期成绩"
+        }
+      ],
+      "sources": [],
+      "score_sources": [
+        {
+          "semester_code": "2025-2026-1",
+          "source_sheet": "测试学期1",
+          "source_row": 3
+        },
+        {
+          "semester_code": "2025-2026-2",
+          "source_sheet": "测试学期2",
+          "source_row": 3
+        }
+      ],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    },
+    {
+      "case": "A11",
+      "turn": 2,
+      "question": "再看 2025-2026-2 学期软件专业2024级的综合测评总分前10名。",
+      "calls": [
+        {
+          "tool": "get_semester_rankings",
+          "args": {
+            "semester_code": "2025-2026-2",
+            "metric": "total",
+            "major": "软件",
+            "grade": "2024",
+            "limit": 10,
+            "offset": 0
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 3.617,
+      "answer": "**2025-2026-2 学期排名（综合测评总分）**\n\n本次显示 3 条，共 3 条。各专业和年级分别排名。\n\n| 名次 | 姓名（脱敏） | 专业 | 年级 | 综合测评总分 |\n| --- | --- | --- | --- | --- |\n| 1 | 宋\\*\\* | 软件 | 2024 | 92.0 |\n| 2 | 林\\*\\* | 软件 | 2024 | 86.0 |\n| 3 | 陈\\*\\* | 软件 | 2024 | 82.0 |",
+      "trace": [
+        {
+          "tool": "get_semester_rankings",
+          "ok": true,
+          "elapsed_ms": 16.0,
+          "summary": "2025-2026-2 total 排名：返回 3 条，共 3 条"
+        }
+      ],
+      "sources": [],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    },
+    {
+      "case": "A12",
+      "turn": 1,
+      "question": "查询 2025-2026-2 学期软件专业2024级的综合测评总分平均值，保留两位小数。",
+      "calls": [
+        {
+          "tool": "get_score_stats",
+          "args": {
+            "semester_code": "2025-2026-2",
+            "field": "total_score",
+            "major": "软件",
+            "grade": "2024"
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 2.915,
+      "answer": "2025-2026-2 学期软件专业 2024 级的综合测评总分平均值为 **86.67**（保留两位小数）。\n\n依据：按「学期 2025-2026-2 + 专业 软件 + 年级 2024」统计综合测评总分（total_score），样本人数 3 人，均值 86.66666666666667，最小值 82.0，最大值 92.0，中位数 86.0，P90 为 90.8。",
+      "trace": [
+        {
+          "tool": "get_score_stats",
+          "ok": true,
+          "elapsed_ms": 16.0,
+          "summary": "2025-2026-2 total_score 统计"
+        }
+      ],
+      "sources": [],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    }
+  ]
+}

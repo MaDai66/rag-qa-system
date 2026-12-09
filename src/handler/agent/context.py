@@ -50,10 +50,11 @@ class ToolContext:
     user_name: str
     role: str
     db: AsyncSession
-    # 兼容旧字段：自动选择模式下不再使用，RAG 工具以授权目录为准
+    # 显式锁库时，处理器在创建工具前将目录缩小到该库。
     collection_id: str | None = None
     # 服务端生成的知识库目录：[{alias, uuid, name}]，只含当前用户有权访问的库
     authorized_collections: list[dict] = field(default_factory=list)
+    searched_collections: set[str] = field(default_factory=set)
     # chunk_id -> {file_id, file_name, chunk_id[, collection_id, collection_name]}
     sources: dict[str, dict] = field(default_factory=dict)
     score_sources: dict[tuple[str, str, int], dict] = field(default_factory=dict)

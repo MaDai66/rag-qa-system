@@ -10,6 +10,7 @@ import secrets
 import sys
 import time
 from datetime import datetime
+from contextlib import nullcontext
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,9 +18,12 @@ from unittest.mock import patch
 
 import httpx
 from dotenv import dotenv_values
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from agent_cases import CASES, KB, grade
+from agent_cases import ALL_CASES, CASES, ROUTING_CASES, KB, grade
 from agent_sandbox import CONFIG, sandbox, seed
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +63,7 @@ def observe(tool, aliases, row):
 
 
 async def ask(client, case, i, uid, labels):
-    spec = CASES[case]
+    spec = ALL_CASES[case]
     question = spec["turns"][i]["question"]
     row = dict(case=case, turn=i+1, question=question, calls=[], injected=[], searched=[])
     original_build = AgentHandler._build_tools
@@ -84,6 +88,10 @@ async def ask(client, case, i, uid, labels):
 
     headers = {"Authorization": "Bearer " + create_token(uid, "评测"+case, "member")}
     payload = {"message": question}
+    if spec.get("lock"):
+        payload["collection_id"] = next(k for k, v in labels.items() if v == spec["lock"])
+        row["lock"] = spec["lock"]
+
     def report_error(*args, **kwargs):
         # 仅记录异常类型与 HTTP 状态，避免打印密钥、请求正文或连接串。
         exc = sys.exception()
@@ -110,7 +118,28 @@ async def ask(client, case, i, uid, labels):
     return row
 
 
-async def evaluate(url, cases, key, output):
+class RoutingProbe(BaseChatModel):
+    """离线探针。请求当前可见的所有星河杯库，原样返回工具正文，不评估模型回答质量。"""
+
+    @property
+    def _llm_type(self):
+        return "routing-probe"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if isinstance(messages[-1], ToolMessage):
+            reply = AIMessage(content=messages[-1].content)
+        else:
+            aliases = re.findall(r"^- (kb\d+)：星河杯", messages[0].content, re.M)
+            reply = AIMessage(content="", tool_calls=[dict(
+                name=KB, id="probe", args=dict(query=messages[-1].content, collection_aliases=aliases)
+            )])
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
+async def evaluate(url, cases, key, output, *, probe=False):
     get_config = DataDictionaryService.get_by_key
 
     async def config(self, name):
@@ -122,13 +151,13 @@ async def evaluate(url, cases, key, output):
     engine = create_async_engine(url)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     auth_config._secret = secrets.token_bytes(32)
-    result = dict(started=datetime.now().astimezone().isoformat(), model="deepseek-chat",
+    result = dict(started=datetime.now().astimezone().isoformat(), model="routing-probe" if probe else "deepseek-chat",
                   embedding=Path(model_path).name, config=CONFIG, rows=[])
     try:
         async with redirect_app_db(app, maker, url), maker() as db:
             if not (await verify_score_algo(db))["ok"]:
                 raise RuntimeError("算法版本不一致，已停止")
-            users, labels = await seed(db, cases, model_path)
+            users, labels = await seed(db, cases, model_path, routing=bool(cases.keys() & ROUTING_CASES.keys()))
             for uid in users.values():
                 granted = await AgentHandler()._load_catalog(db, uid)
                 if {v["uuid"] for v in granted} != set(labels):
@@ -136,7 +165,8 @@ async def evaluate(url, cases, key, output):
             print("空库、合成数据、算法和向量模型就绪", flush=True)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://testserver") as client:
-                with patch.object(DataDictionaryService, "get_by_key", config):
+                model_patch = patch.object(AgentHandler, "_create_model", return_value=RoutingProbe()) if probe else nullcontext()
+                with patch.object(DataDictionaryService, "get_by_key", config), model_patch:
                     for case, spec in cases.items():
                         for i in range(len(spec["turns"])):
                             row = await ask(client, case, i, users[case], labels)
@@ -151,7 +181,10 @@ async def evaluate(url, cases, key, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cases", choices=list(CASES), nargs="+", default=list(CASES))
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--cases", choices=list(CASES), nargs="+", default=list(CASES))
+    selection.add_argument("--routing", action="store_true", help="单独运行知识库路由冲突测试")
+    selection.add_argument("--probe", action="store_true", help="离线运行路由冲突测试，只验证后端范围和检索结果")
     parser.add_argument("--tag", required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.tag):
@@ -159,11 +192,14 @@ if __name__ == "__main__":
     path = ROOT / "eval" / "results" / f"agent_{args.tag}.json"
     if path.exists():
         parser.error("同名结果已存在，请更换 tag")
-    key = os.getenv("DEEPSEEK_API_KEY") or dotenv_values(ROOT.parent / ".env").get("DEEPSEEK_API_KEY")
-    if not key:
+    key = None if args.probe else (os.getenv("DEEPSEEK_API_KEY") or dotenv_values(ROOT.parent / ".env").get("DEEPSEEK_API_KEY"))
+    if not args.probe and not key:
         parser.error("缺少 DEEPSEEK_API_KEY")
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     with sandbox() as target, patch.dict(os.environ, LANGCHAT_TEST_DATABASE_URL=target):
-        selected = {c: CASES[c] for c in args.cases}
-        asyncio.run(evaluate(test_db_url(), selected, key, path))
+        if args.routing or args.probe:
+            selected = ROUTING_CASES
+        else:
+            selected = {c: CASES[c] for c in args.cases}
+        asyncio.run(evaluate(test_db_url(), selected, key, path, probe=args.probe))

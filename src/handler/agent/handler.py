@@ -20,6 +20,7 @@ from src.handler.agent.context import (
     ToolContext,
 )
 from src.handler.agent.tools_rag import make_rag_tool
+from src.handler.agent.task_state import STATE_KEY, completed_state, plan_turn
 from src.handler.agent.tools_score import make_score_tools
 from src.handler.llm_model.llm_factory import LLMFactory
 from src.handler.user_history_manager import UserHistoryManager
@@ -86,24 +87,27 @@ class AgentHandler:
         if len(text) > MAX_MESSAGE_CHARS:
             raise AgentError(f"message 长度不能超过 {MAX_MESSAGE_CHARS} 字", 400)
 
-        model = await self._create_model(db)
-        system_prompt = await self._resolve_system_prompt(db)
         # 服务端生成授权目录：只含当前用户有权访问的库，失败时降级为空目录
         catalog = await self._load_catalog(db, user_id)
-        system_prompt = self._with_catalog(system_prompt, catalog)
-
-        # 读历史失败降级为空历史，不影响本次回答
         history = await self._read_history(user_id)
-        input_messages = [*history, HumanMessage(content=text)]
-
+        plan = plan_turn(text, catalog, history, collection_id)
         ctx = ToolContext(
             user_id=user_id,
             user_name=user_name,
             role=role,
             db=db,
             collection_id=collection_id,
-            authorized_collections=catalog,
+            authorized_collections=plan.catalog,
         )
+        if plan.clarification:
+            await self._persist_turn(user_id, text, AIMessage(content=plan.clarification), ctx)
+            return self._response(plan.clarification, ctx)
+        model = await self._create_model(db)
+        system_prompt = await self._resolve_system_prompt(db)
+        system_prompt = self._with_catalog(system_prompt, plan.catalog)
+        if plan.hint:
+            system_prompt += "\n\n" + plan.hint
+        input_messages = [*plan.history, HumanMessage(content=text)]
         agent = create_agent(
             model,
             tools=self._build_tools(ctx),
@@ -161,7 +165,15 @@ class AgentHandler:
                 ctx.score_sources.clear()
                 persist = False
 
+        if plan.scoped and not ctx.searched_collections and not ctx.trace:
+            content = "这次未能在指定知识库中完成检索，请确认库名或稍后重试。"
+            persist = False
         if persist:
+            final_message.response_metadata.pop(STATE_KEY, None)
+            state = completed_state(ctx)
+            previous = history[-1].response_metadata.get(STATE_KEY) if history else None
+            if state or (isinstance(previous, dict) and previous.get("kind") == "knowledge"):
+                final_message.response_metadata[STATE_KEY] = state or {"kind": "end"}
             await self._persist_turn(user_id, text, final_message, ctx)
 
         logger.info(

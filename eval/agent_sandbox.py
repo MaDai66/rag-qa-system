@@ -57,7 +57,7 @@ CONFIG = dict(llm_model="deepseek", temperature="0.5", search_mode="hybrid", top
               rrf_enabled="1", rerank_enabled="0", rerank_candidates="20")
 
 
-async def seed(db, cases, model_path):
+async def seed(db, cases, model_path, *, routing=False):
     from src.core.embedding_manager import get_embeddings, initialize_embeddings
     from src.utils.ts_vector import to_ts_vector
 
@@ -73,9 +73,14 @@ async def seed(db, cases, model_path):
         await sql("insert into data_dictionary(key,value) values (:k,:v)", k=k, v=v)
     await db.commit()
     await initialize_embeddings()
-    vectors = get_embeddings().embed_documents([v[1] for v in DOCS.values()])
+    docs = DOCS.copy()
+    if routing:
+        for label, prize in (("通知", 1200), ("指南", 3500)):
+            name, body = docs[label]
+            docs[label] = (name, body + f"星河杯一等奖奖金为{prize}元。")
+    vectors = get_embeddings().embed_documents([v[1] for v in docs.values()])
     collections = {}
-    for (label, (name, body)), vector in zip(DOCS.items(), vectors, strict=True):
+    for (label, (name, body)), vector in zip(docs.items(), vectors, strict=True):
         col, file, chunk = uuid4(), uuid4(), uuid4()
         collections[str(col)] = label
         await sql("insert into collection(uuid,name,create_time) values (:c,:n,now())", c=col, n=name)

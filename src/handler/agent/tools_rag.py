@@ -187,6 +187,7 @@ async def _search_body(ctx: ToolContext, q: str, aliases: list[str]) -> ToolOutc
             continue
 
         try:
+            ctx.searched_collections.add(collection_id)
             chunk_ids = await handler._retrieve_chunk_ids(
                 collection_id, q, search_mode, search_top_n,
                 threshold_vector, threshold_fulltext, opts=opts,
