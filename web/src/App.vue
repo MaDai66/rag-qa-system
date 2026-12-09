@@ -30,6 +30,8 @@ const creating = ref(false)
 const newName = ref('')
 const nameInput = ref(null)
 const settingsOpen = ref(false)
+const chatMode = ref('chat')
+const agentChat = computed(() => tab.value === 'chat' && chatMode.value === 'agent')
 const activeCollection = computed(
   () => collections.value.find((c) => c.uuid === activeId.value) || null
 )
@@ -40,10 +42,6 @@ const scorePermissions = computed(() => (
   Array.isArray(currentUser.value?.score_permissions)
     ? currentUser.value.score_permissions
     : []
-))
-// 任意成绩权限：控制“映射管理”入口；admin 恒为 true。
-const scoreAccess = computed(() => (
-  currentUser.value?.role === 'admin' || scorePermissions.value.length > 0
 ))
 // 个人成绩中心：必须是 member、已绑定学号，且拥有 score:personal。
 const personalScoreAccess = computed(() => (
@@ -67,6 +65,7 @@ async function loadCollections() {
 }
 
 function onLogin(data) {
+  chatMode.value = 'chat'
   setToken(data.token)
   currentUser.value = {
     ...data.user,
@@ -172,7 +171,7 @@ onMounted(async () => {
     @logout="logout"
   />
   <div v-else class="app">
-    <aside class="sidebar">
+    <aside v-if="!agentChat" class="sidebar">
       <div class="brand">知识库</div>
       <div class="section-label">知识库列表</div>
 
@@ -208,19 +207,11 @@ onMounted(async () => {
       </form>
       <button v-else-if="currentUser.role === 'admin'" class="ghost-btn" @click="startCreate">+ 新建知识库</button>
 
-      <div class="sidebar-foot">
-        <div class="user-box">
-          <span class="user-box-label">当前用户</span>
-          <strong>{{ currentUser.name }}</strong>
-          <span class="role-chip">{{ currentUser.role === 'admin' ? '管理员' : '普通成员' }}</span>
-          <button class="ghost-btn" @click="logout">退出登录</button>
-        </div>
-      </div>
     </aside>
 
     <main class="main">
       <header class="topbar">
-        <h1>{{ activeCollection ? activeCollection.name : '未选择知识库' }}</h1>
+        <h1>{{ agentChat ? 'Agent 对话' : (activeCollection?.name || '未选择知识库') }}</h1>
         <nav class="tabs">
           <button :class="{ on: tab === 'chat' }" @click="tab = 'chat'">对话</button>
           <button :class="{ on: tab === 'docs' }" @click="tab = 'docs'">文档</button>
@@ -230,7 +221,7 @@ onMounted(async () => {
             @click="tab = TAB_ACCESS"
           >授权管理</button>
           <button
-            v-if="currentUser.role === 'admin' || scoreAccess"
+            v-if="currentUser.role === 'admin'"
             :class="{ on: tab === TAB_MAP }"
             @click="tab = TAB_MAP"
           >映射管理</button>
@@ -252,6 +243,11 @@ onMounted(async () => {
         >
           设置
         </button>
+        <div class="topbar-account">
+          <strong :title="currentUser.name">{{ currentUser.name }}</strong>
+          <span class="role-chip">{{ currentUser.role === 'admin' ? '管理员' : '普通成员' }}</span>
+          <button class="settings-btn" @click="logout">退出登录</button>
+        </div>
       </header>
 
       <ChatView
@@ -259,6 +255,7 @@ onMounted(async () => {
         :key="'chat-' + activeId + '-' + currentUser.id"
         :collection-id="activeId"
         :user-id="currentUser.id"
+        v-model:mode="chatMode"
       />
       <DocsView
         v-else-if="tab === 'docs'"
@@ -270,7 +267,7 @@ onMounted(async () => {
         v-else-if="tab === TAB_ACCESS && currentUser.role === 'admin'"
       />
       <ScoreMajorMapping
-        v-else-if="tab === TAB_MAP && (currentUser.role === 'admin' || scoreAccess)"
+        v-else-if="tab === TAB_MAP && currentUser.role === 'admin'"
         :role="currentUser.role"
       />
       <ScorePermissions

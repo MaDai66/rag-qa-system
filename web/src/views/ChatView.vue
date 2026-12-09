@@ -9,15 +9,13 @@ const props = defineProps({
   collectionId: { type: String, default: '' },
   userId: { type: String, default: '' },
 })
+const mode = defineModel('mode', { type: String, default: 'chat' })
 
 const messages = ref([])
 const draft = ref('')
 const sending = ref(false)
 const scroller = ref(null)
 const popup = ref(null)
-// 回答模式：chat = 原有 /chat/，agent = /agent/chat。
-// 切换只影响下一次发送，不清空已有消息，也不改动普通聊天的状态。
-const mode = ref('chat')
 
 const canSend = computed(() => {
   if (!props.userId || sending.value) return false
@@ -54,11 +52,6 @@ function formatMs(value) {
   const ms = Number(value)
   if (!Number.isFinite(ms)) return ''
   return ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : Math.round(ms) + 'ms'
-}
-
-function setMode(next) {
-  if (sending.value) return
-  mode.value = next
 }
 
 function textOf(content) {
@@ -258,16 +251,10 @@ onMounted(loadHistory)
           ></textarea>
           <div class="composer-bar">
             <div class="mode-switch" role="group" aria-label="回答模式">
-              <button
-                :class="{ on: mode === 'chat' }"
-                :disabled="sending"
-                @click="setMode('chat')"
-              >普通</button>
-              <button
-                :class="{ on: mode === 'agent' }"
-                :disabled="sending"
-                @click="setMode('agent')"
-              >Agent</button>
+              <button type="button" :class="{ on: mode === 'chat' }" :aria-pressed="mode === 'chat'"
+                      :disabled="sending" @click="mode = 'chat'">知识库问答</button>
+              <button type="button" :class="{ on: mode === 'agent' }" :aria-pressed="mode === 'agent'"
+                      :disabled="sending" @click="mode = 'agent'">Agent 对话</button>
             </div>
             <span class="composer-tip"></span>
             <button class="btn" @click="clearHistory">清空对话</button>
