@@ -131,7 +131,8 @@ async def seed(db, cases, model_path, *, routing=False):
                 values (:s,:sem,:r,:m,:g,:gpa,:score,'synthetic',:sheet,:row,repeat('0',64))""",
                 s=sid, sem=sem, r=rank, m=major, g=grade, gpa=gpas[j], score=scores[j],
                 sheet=f"测试学期{j+1}", row=i)
-    for case, sid in [("A07","990000000001"), ("A08","990000000002"), ("A09","990000000005")]:
+    for case, sid in [("A07","990000000001"), ("A08","990000000002"), ("A09","990000000005"),
+                      ("S02","990000000001")]:
         if case in users:
             await sql("""insert into score_student_bindings(user_id,student_id,created_by)
                          values (:u,:s,:a)""", u=users[case], s=sid, a=admin)

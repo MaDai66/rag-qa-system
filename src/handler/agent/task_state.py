@@ -1,4 +1,5 @@
 """从上一条已完成的 Agent 消息恢复查询条件，权限和业务结果始终重新查询。"""
+import json
 import re
 from dataclasses import dataclass
 
@@ -11,6 +12,12 @@ _NEGATED = re.compile(r"(?:不要|别|排除|不再|禁止|不用|不)(?:去|再
 _TITLE = re.compile(r"[《「“]([^》」”]+)[》」”]")
 _FOLLOW = re.compile(r"^(?:那|再|还|继续|接着|换成|改成|换到|上个?学期|下个?学期|这份|该库|其中)|(?:呢|还有吗)[？?。]*$")
 _SCORE = re.compile(r"成绩|绩点|GPA|学期|综测|综合测评|排名|学号|总分|平均分", re.I)
+_SEMESTER = re.compile(r"(?<!\d)(\d{4})-(\d{4})-([12])(?!\d)")
+_GRADE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*级")
+_MAJOR = re.compile(r"(?:换成|换到|改成|换个专业[，,：:\s]*|那|只看|再看)\s*([\u4e00-\u9fffA-Za-z]{2,32}?)专业")
+_LIMIT = re.compile(r"前\s*(\d{1,3})\s*名")
+_OTHER_SCORE = re.compile(r"(?:查|看)?[\u4e00-\u9fff]{2,6}的(?:成绩|绩点|总分|综合测评)")
+_RELATIVE = re.compile(r"[上下](?:一|个)?学期")
 _RESET = re.compile(r"换个话题|换个问题|重新开始|清空上下文|忘掉之前|不沿用")
 _SCOPED = "本轮只允许在上述目录内重新检索，不得引用以前的答案或扩大范围。没有依据就如实说明。"
 _UNKNOWN = "无法唯一确定指定的知识库，请提供有权访问的完整库名，或在知识库问答中选定一个库。"
@@ -23,6 +30,9 @@ class Plan:
     hint: str = ""
     scoped: bool = False
     clarification: str = ""
+    score_kind: str = ""
+    semester: str = ""
+    score_filters: dict | None = None
 
 
 def _named(text, catalog):
@@ -63,6 +73,22 @@ def _previous(history):
     return state if isinstance(state, dict) else {}
 
 
+def _semester(text, previous):
+    direct = _SEMESTER.search(text)
+    if direct:
+        return direct[0]
+    match = _SEMESTER.fullmatch(str(previous))
+    if not match:
+        return ""
+    relative = _RELATIVE.search(text)
+    if not relative:
+        return previous
+    step = -1 if relative[0][0] == "上" else 1
+    year, _, term = map(int, match.groups())
+    delta, term = divmod(term - 1 + step, 2)
+    return f"{year+delta}-{year+delta+1}-{term+1}"
+
+
 def plan_turn(text, catalog, history, collection_id=None):
     """先套用本轮授权，再处理显式范围、任务切换和省略式追问。"""
     if _RESET.search(text):
@@ -95,6 +121,8 @@ def plan_turn(text, catalog, history, collection_id=None):
         return Plan([], [], clarification=_UNKNOWN)
 
     kind = state.get("kind")
+    if kind == "confirm_student" and re.search(r"(?<!\d)\d{12}(?!\d)", text):
+        return Plan(catalog, [], "正在确认重名学生。只使用本轮提供的学号重新调用 get_student_scores，权限由工具核验。")
     if follow and kind == "knowledge" and not _SCORE.search(text):
         ids = state.get("collections")
         if not isinstance(ids, list) or not ids or not all(isinstance(v, str) for v in ids):
@@ -105,6 +133,46 @@ def plan_turn(text, catalog, history, collection_id=None):
         # 只保留上一问用于指代消解，不携带上次答案和已过期的检索证据。
         return Plan(selected, history[-2:-1], _SCOPED, True)
 
+    score_follow = any(pattern.search(text) for pattern in (_SCORE, _SEMESTER, _GRADE, _MAJOR, _LIMIT))
+    if follow and score_follow and kind in ("self", "ranking", "stats") and not re.search(
+            r"知识库|通知|指南|比赛|竞赛|报名|文档|学号|同学|学生姓名|趋势|\d{12}", text):
+        # 用户明确切换查询对象或任务时不沿用另一项任务的条件。
+        switch = (("排名" in text or re.search(r"前\s*\d+\s*名", text)) and kind != "ranking"
+                  or re.search(r"平均|统计|中位", text) and kind != "stats"
+                  or re.search(r"我的|本人|查我", text) and kind != "self")
+        if not switch and not (kind == "self" and _OTHER_SCORE.search(text)
+                               and not re.search(r"我|本人|自己", text)):
+            params = {"任务": {"self": "本人成绩", "ranking": "脱敏排名", "stats": "成绩统计"}[kind]}
+            code = _semester(text, state.get("semester"))
+            if not code and _RELATIVE.search(text):
+                return Plan(catalog, [], clarification="请告诉我作为参照的学期，或直接提供要查询的学期编号。")
+            if code:
+                params["学期"] = code
+            filters = {}
+            if kind != "self":
+                for key in ("major", "grade", "metric", "field", "limit"):
+                    value = state.get(key)
+                    if value and re.fullmatch(r"[\w.-]{1,64}", str(value)):
+                        filters[key] = value
+                for key, pattern in (("major", _MAJOR), ("grade", _GRADE)):
+                    if match := pattern.search(text):
+                        filters[key] = match[1]
+                if kind == "ranking":
+                    if match := _LIMIT.search(text):
+                        filters["limit"] = min(30, max(1, int(match[1])))
+                    if re.search(r"GPA|绩点", text, re.I):
+                        filters["metric"] = "gpa"
+                    elif re.search(r"总分|综测|综合测评", text):
+                        filters["metric"] = "total"
+                elif re.search(r"GPA|绩点", text, re.I):
+                    filters["field"] = "gpa_100" if re.search(r"百分制|gpa_100", text, re.I) else "gpa"
+                elif re.search(r"总分|综测|综合测评", text):
+                    filters["field"] = "total_score"
+            params.update(filters)
+            hint = "这是上一任务的追问。按下列已解析条件重新调用对应工具，工具会再次核验权限：" + json.dumps(params, ensure_ascii=False)
+            return Plan(catalog, [], hint, score_kind=kind, semester=code, score_filters=filters)
+    if _SCORE.search(text):
+        return Plan(catalog, [])
     # 切换任务后更早的受限答案也不能在下一次闲聊中重新进入上下文。
     for i in range(len(history)-1, -1, -1):
         if STATE_KEY in history[i].response_metadata:
@@ -119,4 +187,6 @@ def completed_state(ctx):
     if all(t["tool"] == "search_knowledge_base" for t in ctx.trace):
         if ctx.searched_collections:
             return {"kind": "knowledge", "collections": sorted(ctx.searched_collections)}
+    if len(ctx.trace) == 1 and ctx.score_task:
+        return ctx.score_task
     return None

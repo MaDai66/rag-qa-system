@@ -18,12 +18,13 @@ from unittest.mock import patch
 
 import httpx
 from dotenv import dotenv_values
+from sqlalchemy import text as sql_text
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from agent_cases import ALL_CASES, CASES, ROUTING_CASES, KB, grade
+from agent_cases import ALL_CASES, CASES, ROUTING_CASES, STATE_CASES, KB, grade
 from agent_sandbox import CONFIG, sandbox, seed
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,6 +170,11 @@ async def evaluate(url, cases, key, output, *, probe=False):
                 with patch.object(DataDictionaryService, "get_by_key", config), model_patch:
                     for case, spec in cases.items():
                         for i in range(len(spec["turns"])):
+                            if permission := spec.get("revoke", {}).get(i):
+                                await db.execute(sql_text(
+                                    "DELETE FROM score_user_permissions WHERE user_id=:user AND permission=:permission"
+                                ), {"user": users[case], "permission": "score:" + permission})
+                                await db.commit()
                             row = await ask(client, case, i, users[case], labels)
                             result["rows"].append(row)
                             output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf8")
@@ -185,6 +191,7 @@ if __name__ == "__main__":
     selection.add_argument("--cases", choices=list(CASES), nargs="+", default=list(CASES))
     selection.add_argument("--routing", action="store_true", help="单独运行知识库路由冲突测试")
     selection.add_argument("--probe", action="store_true", help="离线运行路由冲突测试，只验证后端范围和检索结果")
+    selection.add_argument("--state", action="store_true", help="使用真实模型运行多轮任务状态专项")
     parser.add_argument("--tag", required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.tag):
@@ -198,7 +205,9 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     with sandbox() as target, patch.dict(os.environ, LANGCHAT_TEST_DATABASE_URL=target):
-        if args.routing or args.probe:
+        if args.state:
+            selected = STATE_CASES
+        elif args.routing or args.probe:
             selected = ROUTING_CASES
         else:
             selected = {c: CASES[c] for c in args.cases}

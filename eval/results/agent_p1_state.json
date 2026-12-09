@@ -1,0 +1,246 @@
+{
+  "started": "2026-12-08T17:25:27.384109+08:00",
+  "model": "deepseek-chat",
+  "embedding": "bge-large-zh-v1.5",
+  "config": {
+    "llm_model": "deepseek",
+    "temperature": "0.5",
+    "search_mode": "hybrid",
+    "top_n": "5",
+    "threshold_vector": "0.6",
+    "threshold_fulltext": "0",
+    "keep_retrieval_order": "1",
+    "rrf_enabled": "1",
+    "rerank_enabled": "0",
+    "rerank_candidates": "20"
+  },
+  "rows": [
+    {
+      "case": "S01",
+      "turn": 1,
+      "question": "查询2025-2026-2学期软件专业2024级的综合测评总分平均值。",
+      "calls": [
+        {
+          "tool": "get_score_stats",
+          "args": {
+            "semester_code": "2025-2026-2",
+            "field": "total_score",
+            "major": "软件",
+            "grade": "2024"
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 3.277,
+      "answer": "**结论：2025-2026-2 学期、软件专业 2024 级的综合测评总分平均值为 86.67（约 86.7）。**\n\n依据（统计工具返回结果）：\n- 统计范围：学期 2025-2026-2，专业「软件」，年级「2024」\n- 统计字段：total_score（综合测评总分）\n- 人数：3 人\n- 平均值：86.67\n- 最低分：82.0，最高分：92.0\n- 中位数：86.0，P90：90.8\n\n需要注意：该范围内只有 3 条记录，样本量很小，平均值参考意义有限。",
+      "trace": [
+        {
+          "tool": "get_score_stats",
+          "ok": true,
+          "elapsed_ms": 16.0,
+          "summary": "2025-2026-2 total_score 统计"
+        }
+      ],
+      "sources": [],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    },
+    {
+      "case": "S01",
+      "turn": 2,
+      "question": "换成2023级呢？",
+      "calls": [
+        {
+          "tool": "get_score_stats",
+          "args": {
+            "semester_code": "2025-2026-2",
+            "field": "total_score",
+            "major": "软件",
+            "grade": "2023"
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 1.97,
+      "answer": "已按 2023 级重新查询，结果如下：\n\n**2025-2026-2 学期 · 专业「软件」· 年级 2023 · 综合测评总分（total_score）统计**\n- 人数：1 人\n- 均值：79.0\n- 最低：79.0\n- 最高：79.0\n- 中位数：79.0\n- P90：79.0\n\n说明：该筛选条件下只有 1 条记录，因此各项统计值都相同，样本量很小，参考意义有限。以上数据来自成绩统计工具返回的结果。",
+      "trace": [
+        {
+          "tool": "get_score_stats",
+          "ok": true,
+          "elapsed_ms": 16.0,
+          "summary": "2025-2026-2 total_score 统计"
+        }
+      ],
+      "sources": [],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    },
+    {
+      "case": "S01",
+      "turn": 3,
+      "question": "再看2025-2026-2学期数媒专业2024级综合测评总分前10名。",
+      "calls": [
+        {
+          "tool": "get_semester_rankings",
+          "args": {
+            "semester_code": "2025-2026-2",
+            "metric": "total",
+            "major": "数媒",
+            "grade": "2024",
+            "limit": 10,
+            "offset": 0
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 3.313,
+      "answer": "**2025-2026-2 学期排名（综合测评总分）**\n\n本次显示 1 条，共 1 条。各专业和年级分别排名。\n\n| 名次 | 姓名（脱敏） | 专业 | 年级 | 综合测评总分 |\n| --- | --- | --- | --- | --- |\n| 1 | 苏\\*\\* | 数媒 | 2024 | 97.0 |",
+      "trace": [
+        {
+          "tool": "get_semester_rankings",
+          "ok": true,
+          "elapsed_ms": 15.0,
+          "summary": "2025-2026-2 total 排名：返回 1 条，共 1 条"
+        }
+      ],
+      "sources": [],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    },
+    {
+      "case": "S02",
+      "turn": 1,
+      "question": "查我2025-2026-2学期的综合测评总分。",
+      "calls": [
+        {
+          "tool": "get_my_scores",
+          "args": {
+            "semester_code": "2025-2026-2"
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 1.993,
+      "answer": "**结论：你 2025-2026-2 学期的综合测评总分是 86.0 分。**\n\n依据（本人成绩记录）：\n- 学期：2025-2026-2\n- 综合测评总分：86.0\n- 原始名次：第 2 名\n- GPA：3.6\n- 专业：软件；年级：2024\n\n如需查看该学期的 GPA 趋势或排名趋势，可以再告诉我。",
+      "trace": [
+        {
+          "tool": "get_my_scores",
+          "ok": true,
+          "elapsed_ms": 31.0,
+          "summary": "本人 2025-2026-2 成绩"
+        }
+      ],
+      "sources": [],
+      "score_sources": [
+        {
+          "semester_code": "2025-2026-2",
+          "source_sheet": "测试学期2",
+          "source_row": 1
+        }
+      ],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    },
+    {
+      "case": "S02",
+      "turn": 2,
+      "question": "那上个学期呢？",
+      "calls": [
+        {
+          "tool": "get_my_scores",
+          "args": {
+            "semester_code": "2025-2026-1"
+          }
+        }
+      ],
+      "injected": [],
+      "searched": [],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 1.697,
+      "answer": "当前账号没有查询该类成绩的权限。",
+      "trace": [
+        {
+          "tool": "get_my_scores",
+          "ok": false,
+          "elapsed_ms": 0.0,
+          "summary": "拒绝：权限不足"
+        }
+      ],
+      "sources": [],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true
+      }
+    }
+  ]
+}

@@ -99,6 +99,10 @@ class AgentHandler:
             collection_id=collection_id,
             authorized_collections=plan.catalog,
         )
+        if plan.score_kind:
+            ctx.expected_score_task = {"kind": plan.score_kind, **(plan.score_filters or {})}
+            if plan.semester:
+                ctx.expected_score_task["semester"] = plan.semester
         if plan.clarification:
             await self._persist_turn(user_id, text, AIMessage(content=plan.clarification), ctx)
             return self._response(plan.clarification, ctx)
@@ -168,11 +172,25 @@ class AgentHandler:
         if plan.scoped and not ctx.searched_collections and not ctx.trace:
             content = "这次未能在指定知识库中完成检索，请确认库名或稍后重试。"
             persist = False
+        state_blocked = False
+        if plan.score_kind:
+            task = ctx.score_task or {}
+            if any(task.get(key) != value for key, value in ctx.expected_score_task.items()):
+                if any("权限不足" in t["summary"] for t in ctx.trace if not t["ok"]):
+                    content = "当前账号没有查询该类成绩的权限。"
+                else:
+                    content = "本次未能核实追问的成绩条件，请明确查询类型和学期后重试。"
+                ctx.score_sources.clear()
+                ctx.sources.clear()
+                final_message = AIMessage(content=content)
+                state_blocked = True
+                persist = True
+
         if persist:
             final_message.response_metadata.pop(STATE_KEY, None)
-            state = completed_state(ctx)
-            previous = history[-1].response_metadata.get(STATE_KEY) if history else None
-            if state or (isinstance(previous, dict) and previous.get("kind") == "knowledge"):
+            state = None if state_blocked else completed_state(ctx)
+            if state or ctx.trace or state_blocked:
+                # 失败、跨学生或混合任务也划出历史边界，不保存其中的查询条件。
                 final_message.response_metadata[STATE_KEY] = state or {"kind": "end"}
             await self._persist_turn(user_id, text, final_message, ctx)
 

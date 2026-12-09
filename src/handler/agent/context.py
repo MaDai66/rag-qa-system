@@ -55,15 +55,18 @@ class ToolContext:
     # 服务端生成的知识库目录：[{alias, uuid, name}]，只含当前用户有权访问的库
     authorized_collections: list[dict] = field(default_factory=list)
     searched_collections: set[str] = field(default_factory=set)
+    score_task: dict | None = None
+    expected_score_task: dict = field(default_factory=dict)
+
     # chunk_id -> {file_id, file_name, chunk_id[, collection_id, collection_name]}
     sources: dict[str, dict] = field(default_factory=dict)
     score_sources: dict[tuple[str, str, int], dict] = field(default_factory=dict)
+    ranking_requested: bool = False
+    ranking_results: list[dict] = field(default_factory=list)
     trace: list[dict] = field(default_factory=list)
     # 本轮成绩工具实际确认过的学号；用于阻止模型输出工具未返回的学号。
     verified_student_ids: set[str] = field(default_factory=set)
     # 本轮工具收到的查询目标，用于防止旧历史把上一轮目标带入本轮。
-    ranking_requested: bool = False
-    ranking_results: list[dict] = field(default_factory=list)
     student_id_inputs: set[str] = field(default_factory=set)
     student_name_inputs: set[str] = field(default_factory=set)
     tool_calls: int = 0
@@ -74,6 +77,9 @@ class ToolContext:
     # 同一请求内强制工具串行：即使模型一次返回多个 tool_call，
     # 多个工具也不能同时持有同一个 AsyncSession。
     tool_gate: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def accepts_score_scope(self, **scope) -> bool:
+        return all(scope.get(key) == value for key, value in self.expected_score_task.items())
 
     def find_collection(self, alias: str) -> dict | None:
         """按别名查授权目录。别名大小写不敏感，查不到返回 None。"""
