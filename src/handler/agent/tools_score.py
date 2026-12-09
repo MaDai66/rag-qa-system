@@ -32,6 +32,7 @@ SEMESTER_RE = re.compile(r"^[0-9A-Za-z_\-]{1,32}$")
 MAX_RANKING_LIMIT = 30
 MAX_OFFSET = 10000
 MAX_FILTER_CHARS = 64
+SCOPE_MISMATCH = "查询条件与本轮追问不符，未执行。请按本轮提供的查询条件重试。"
 
 MSG_NO_PERMISSION = (
     "当前账号没有查询该类成绩的权限，本次没有执行查询。"
@@ -72,6 +73,8 @@ def make_score_tools(ctx: ToolContext) -> list:
 
         需要当前账号具备 score:gpa_trend 权限；算法版本校验未通过时不可用。
         """
+        if not ctx.accepts_score_scope(kind="gpa_trend"):
+            return SCOPE_MISMATCH
         return await _run_gpa_trend(ctx)
 
     @tool("get_my_ranking_trend")
@@ -80,6 +83,8 @@ def make_score_tools(ctx: ToolContext) -> list:
 
         需要当前账号具备 score:ranking_trend 权限；算法版本校验未通过时不可用。
         """
+        if not ctx.accepts_score_scope(kind="ranking_trend"):
+            return SCOPE_MISMATCH
         return await _run_ranking_trend(ctx)
 
     @tool("get_semester_rankings")
@@ -145,6 +150,8 @@ def make_score_tools(ctx: ToolContext) -> list:
             student_name: 目标学生姓名，可选；重名时返回候选。
             semester_code: 可选，形如 2025-2026-1；留空返回全部学期。
         """
+        if not ctx.accepts_score_scope(kind="student"):
+            return SCOPE_MISMATCH
         if (student_id or "").strip():
             ctx.student_id_inputs.add(student_id.strip())
         if (student_name or "").strip():
@@ -273,6 +280,8 @@ def _with_source(ctx: ToolContext, record: dict, sources: dict[str, dict]) -> di
 
 async def _run_scores(ctx: ToolContext, semester_code: str) -> str:
     code = (semester_code or "").strip()
+    if not ctx.accepts_score_scope(kind="self", semester=code):
+        return SCOPE_MISMATCH
     if code and not _valid_semester(code):
         return "学期编码格式不正确，应形如 2025-2026-1。"
 
@@ -294,6 +303,7 @@ async def _run_scores(ctx: ToolContext, semester_code: str) -> str:
                     f"未找到：{code}", ok=False,
                 )
             sources = await _sources_by_semester(ctx, student_id)
+            ctx.score_task = {"kind": "self", "semester": code}
             return ToolOutcome(
                 _dump({"record": _with_source(ctx, record, sources)}),
                 f"本人 {code} 成绩",
@@ -306,6 +316,7 @@ async def _run_scores(ctx: ToolContext, semester_code: str) -> str:
         if not records:
             return ToolOutcome("本人在系统里还没有任何学期成绩。", "无成绩记录", ok=False)
         sources = await _sources_by_semester(ctx, student_id)
+        ctx.score_task = {"kind": "self"}
         return ToolOutcome(
             _dump({
                 "student": profile.get("student"),
@@ -425,6 +436,7 @@ async def _run_student_scores(ctx: ToolContext, student_id: str, student_name: s
                     await ScoreService(ctx.db).audit(
                         ctx.user_id, "agent_cross_student_ambiguous", result_count=len(matches)
                     )
+                    ctx.score_task = {"kind": "confirm_student"}
                     return ToolOutcome(
                         _dump({
                             "ambiguous": True,
@@ -513,6 +525,10 @@ async def _run_rankings(ctx, semester_code, metric, major, grade, limit, offset)
         return "limit 和 offset 必须是整数。"
     limit_v = min(max(limit_v, 1), MAX_RANKING_LIMIT)
     offset_v = min(max(offset_v, 0), MAX_OFFSET)
+    scope = dict(kind="ranking", semester=code, major=major_v, grade=grade_v, metric=metric_v, limit=limit_v)
+    if not ctx.accepts_score_scope(**scope):
+        return SCOPE_MISMATCH
+    ctx.ranking_requested = True
 
     async def body() -> ToolOutcome:
         perms = await _permission_set(ctx)
@@ -530,6 +546,8 @@ async def _run_rankings(ctx, semester_code, metric, major, grade, limit, offset)
             return ToolOutcome(f"学期 {code} 不存在。", f"未找到学期 {code}", ok=False)
 
         items = data.get("items") or []
+        ctx.ranking_results.append(data)
+        ctx.score_task = scope
         return ToolOutcome(
             _dump(data),
             f"{code} {metric_v} 排名：返回 {len(items)} 条，共 {data.get('total')} 条",
@@ -551,6 +569,9 @@ async def _run_stats(ctx, semester_code, field, major, grade) -> str:
         return "学期编码格式不正确，应形如 2025-2026-1。"
     if field_v not in STAT_FIELDS:
         return f"field 只支持 {sorted(STAT_FIELDS)}。"
+    scope = dict(kind="stats", semester=code, major=major_v, grade=grade_v, field=field_v)
+    if not ctx.accepts_score_scope(**scope):
+        return SCOPE_MISMATCH
 
     async def body() -> ToolOutcome:
         perms = await _permission_set(ctx)
@@ -567,6 +588,7 @@ async def _run_stats(ctx, semester_code, field, major, grade) -> str:
                 f"学期 {code} 不存在，或该范围内没有 {field_v} 的数据。",
                 f"无统计数据：{code}|{field_v}", ok=False,
             )
+        ctx.score_task = scope
         return ToolOutcome(_dump(data), f"{code} {field_v} 统计")
 
     return await run_tool(

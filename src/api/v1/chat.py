@@ -9,6 +9,7 @@ from src.db.pg_db import get_db
 from src.handler.chat_model_handler import ChatModelHandler, CollectionAccessDenied
 from src.handler.search import SearchUnavailable
 from src.handler.user_history_manager import UserHistoryManager
+from src.handler.agent.task_state import STATE_KEY
 from src.services.collection_auth import CollectionAuthService
 from src.utils.logger import get_logger
 logger = get_logger(__name__)
@@ -75,6 +76,9 @@ async def get_history_message_with_user(user: CurrentUser = Depends(get_current_
     if not messages:
         return APIContract.success([])
 
+    # 内部任务条件只供下一次 Agent 请求使用。
+    for message in messages:
+        message.response_metadata.pop(STATE_KEY, None)
     return APIContract.success(messages)
 
 @router.post("/clear-history")

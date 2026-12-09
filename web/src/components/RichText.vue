@@ -22,6 +22,19 @@ defineProps({ blocks: { type: Array, default: () => [] } })
 
     <hr v-else-if="b.type === 'hr'" class="rt-hr" />
 
+    <div v-else-if="b.type === 'table'" class="rt-table-wrap">
+      <table class="rt-table">
+        <thead>
+          <tr><th v-for="(cell, j) in b.header" :key="j" scope="col"><RichInline :parts="cell" /></th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="(row, j) in b.rows" :key="j">
+            <td v-for="(cell, k) in row" :key="k"><RichInline :parts="cell" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
     <p v-else class="rt-p"><RichInline :parts="b.inline" /></p>
   </template>
 </template>

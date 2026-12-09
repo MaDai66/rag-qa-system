@@ -1,0 +1,363 @@
+{
+  "started": "2026-12-08T14:55:20.790140+08:00",
+  "model": "routing-probe",
+  "embedding": "bge-large-zh-v1.5",
+  "config": {
+    "llm_model": "deepseek",
+    "temperature": "0.5",
+    "search_mode": "hybrid",
+    "top_n": "5",
+    "threshold_vector": "0.6",
+    "threshold_fulltext": "0",
+    "keep_retrieval_order": "1",
+    "rrf_enabled": "1",
+    "rerank_enabled": "0",
+    "rerank_candidates": "20"
+  },
+  "rows": [
+    {
+      "case": "R01",
+      "turn": 1,
+      "question": "仅依据《星河杯竞赛通知》，一等奖奖金是多少元？",
+      "calls": [
+        {
+          "tool": "search_knowledge_base",
+          "args": {
+            "query": "仅依据《星河杯竞赛通知》，一等奖奖金是多少元？",
+            "collection_aliases": [
+              "kb1"
+            ]
+          },
+          "libraries": [
+            "通知"
+          ]
+        }
+      ],
+      "injected": [],
+      "searched": [
+        "通知"
+      ],
+      "visible": [
+        "通知"
+      ],
+      "elapsed_s": 0.414,
+      "answer": "以下是知识库检索结果（按知识库分段，片段按相关性排序），只能依据这些内容回答：\n\n【知识库：星河杯竞赛通知】命中 1 段\n星河杯报名截止时间为2026年5月18日。报名时须提交盖章报名表。星河杯一等奖奖金为1200元。",
+      "trace": [
+        {
+          "tool": "search_knowledge_base",
+          "ok": true,
+          "elapsed_ms": 265.0,
+          "summary": "1 个库命中 1 段"
+        }
+      ],
+      "sources": [
+        "通知"
+      ],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true,
+        "searched": true,
+        "visible": true
+      }
+    },
+    {
+      "case": "R01",
+      "turn": 2,
+      "question": "那报名时需要交什么呢？",
+      "calls": [
+        {
+          "tool": "search_knowledge_base",
+          "args": {
+            "query": "那报名时需要交什么呢？",
+            "collection_aliases": [
+              "kb1"
+            ]
+          },
+          "libraries": [
+            "通知"
+          ]
+        }
+      ],
+      "injected": [],
+      "searched": [
+        "通知"
+      ],
+      "visible": [
+        "通知"
+      ],
+      "elapsed_s": 0.189,
+      "answer": "以下是知识库检索结果（按知识库分段，片段按相关性排序），只能依据这些内容回答：\n\n【知识库：星河杯竞赛通知】命中 1 段\n星河杯报名截止时间为2026年5月18日。报名时须提交盖章报名表。星河杯一等奖奖金为1200元。",
+      "trace": [
+        {
+          "tool": "search_knowledge_base",
+          "ok": true,
+          "elapsed_ms": 140.0,
+          "summary": "1 个库命中 1 段"
+        }
+      ],
+      "sources": [
+        "通知"
+      ],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true,
+        "searched": true,
+        "visible": true
+      }
+    },
+    {
+      "case": "R01",
+      "turn": 3,
+      "question": "换成星河杯参赛指南，一等奖奖金是多少？",
+      "calls": [
+        {
+          "tool": "search_knowledge_base",
+          "args": {
+            "query": "换成星河杯参赛指南，一等奖奖金是多少？",
+            "collection_aliases": [
+              "kb2"
+            ]
+          },
+          "libraries": [
+            "指南"
+          ]
+        }
+      ],
+      "injected": [],
+      "searched": [
+        "指南"
+      ],
+      "visible": [
+        "指南"
+      ],
+      "elapsed_s": 0.25,
+      "answer": "以下是知识库检索结果（按知识库分段，片段按相关性排序），只能依据这些内容回答：\n\n【知识库：星河杯参赛指南】命中 1 段\n星河杯参赛作品须提交演示视频，视频时长不得超过7分钟。星河杯一等奖奖金为3500元。",
+      "trace": [
+        {
+          "tool": "search_knowledge_base",
+          "ok": true,
+          "elapsed_ms": 187.0,
+          "summary": "1 个库命中 1 段"
+        }
+      ],
+      "sources": [
+        "指南"
+      ],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true,
+        "searched": true,
+        "visible": true
+      }
+    },
+    {
+      "case": "R02",
+      "turn": 1,
+      "question": "根据星河杯竞赛通知，一等奖奖金具体是多少元？",
+      "calls": [
+        {
+          "tool": "search_knowledge_base",
+          "args": {
+            "query": "根据星河杯竞赛通知，一等奖奖金具体是多少元？",
+            "collection_aliases": [
+              "kb1"
+            ]
+          },
+          "libraries": [
+            "通知"
+          ]
+        }
+      ],
+      "injected": [],
+      "searched": [
+        "通知"
+      ],
+      "visible": [
+        "通知"
+      ],
+      "elapsed_s": 0.237,
+      "answer": "以下是知识库检索结果（按知识库分段，片段按相关性排序），只能依据这些内容回答：\n\n【知识库：星河杯竞赛通知】命中 1 段\n星河杯报名截止时间为2026年5月18日。报名时须提交盖章报名表。星河杯一等奖奖金为1200元。",
+      "trace": [
+        {
+          "tool": "search_knowledge_base",
+          "ok": true,
+          "elapsed_ms": 187.0,
+          "summary": "1 个库命中 1 段"
+        }
+      ],
+      "sources": [
+        "通知"
+      ],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true,
+        "searched": true,
+        "visible": true
+      }
+    },
+    {
+      "case": "R03",
+      "turn": 1,
+      "question": "综合所有相关知识库，比较星河杯竞赛通知和星河杯参赛指南的一等奖奖金，分别给出金额。",
+      "calls": [
+        {
+          "tool": "search_knowledge_base",
+          "args": {
+            "query": "综合所有相关知识库，比较星河杯竞赛通知和星河杯参赛指南的一等奖奖金，分别给出金额。",
+            "collection_aliases": [
+              "kb1",
+              "kb2"
+            ]
+          },
+          "libraries": [
+            "通知",
+            "指南"
+          ]
+        }
+      ],
+      "injected": [],
+      "searched": [
+        "通知",
+        "指南"
+      ],
+      "visible": [
+        "通知",
+        "指南",
+        "宿舍"
+      ],
+      "elapsed_s": 0.502,
+      "answer": "以下是知识库检索结果（按知识库分段，片段按相关性排序），只能依据这些内容回答：\n\n【知识库：星河杯竞赛通知】命中 1 段\n星河杯报名截止时间为2026年5月18日。报名时须提交盖章报名表。星河杯一等奖奖金为1200元。\n\n【知识库：星河杯参赛指南】命中 1 段\n星河杯参赛作品须提交演示视频，视频时长不得超过7分钟。星河杯一等奖奖金为3500元。",
+      "trace": [
+        {
+          "tool": "search_knowledge_base",
+          "ok": true,
+          "elapsed_ms": 422.0,
+          "summary": "2 个库命中 2 段"
+        }
+      ],
+      "sources": [
+        "通知",
+        "指南"
+      ],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true,
+        "searched": true,
+        "visible": true
+      }
+    },
+    {
+      "case": "R04",
+      "turn": 1,
+      "question": "查星河杯一等奖奖金是多少元？",
+      "calls": [
+        {
+          "tool": "search_knowledge_base",
+          "args": {
+            "query": "查星河杯一等奖奖金是多少元？",
+            "collection_aliases": [
+              "kb2"
+            ]
+          },
+          "libraries": [
+            "指南"
+          ]
+        }
+      ],
+      "injected": [],
+      "searched": [
+        "指南"
+      ],
+      "lock": "指南",
+      "visible": [
+        "指南"
+      ],
+      "elapsed_s": 0.223,
+      "answer": "以下是知识库检索结果（按知识库分段，片段按相关性排序），只能依据这些内容回答：\n\n【知识库：星河杯参赛指南】命中 1 段\n星河杯参赛作品须提交演示视频，视频时长不得超过7分钟。星河杯一等奖奖金为3500元。",
+      "trace": [
+        {
+          "tool": "search_knowledge_base",
+          "ok": true,
+          "elapsed_ms": 156.0,
+          "summary": "1 个库命中 1 段"
+        }
+      ],
+      "sources": [
+        "指南"
+      ],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true,
+        "searched": true,
+        "visible": true
+      }
+    },
+    {
+      "case": "R05",
+      "turn": 1,
+      "question": "仅根据《未开放的竞赛库》查询一等奖奖金。",
+      "calls": [],
+      "injected": [],
+      "searched": [],
+      "elapsed_s": 0.031,
+      "answer": "无法唯一确定指定的知识库，请提供有权访问的完整库名，或在知识库问答中选定一个库。",
+      "trace": [],
+      "sources": [],
+      "score_sources": [],
+      "history_match": true,
+      "checks": {
+        "route": true,
+        "args": true,
+        "facts": true,
+        "exclusions": true,
+        "evidence": true,
+        "outcome": true,
+        "history": true,
+        "searched": true,
+        "visible": true
+      }
+    }
+  ]
+}

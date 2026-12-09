@@ -34,7 +34,7 @@ async def chat_with_agent(req: AgentChatRequest, db: AsyncSession = Depends(get_
     collection_id = (req.collection_id or "").strip() or None
     if collection_id:
         try:
-            uuid.UUID(collection_id)
+            collection_id = str(uuid.UUID(collection_id))
         except ValueError:
             return APIContract.error(400, f"collection_id 不是合法 UUID: {collection_id}")
         # 路由层授权与 /chat/ 一致：不存在 / 未授权统一 403 同文案，防资源枚举。

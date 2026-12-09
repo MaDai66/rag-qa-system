@@ -20,6 +20,7 @@ from src.handler.agent.context import (
     ToolContext,
 )
 from src.handler.agent.tools_rag import make_rag_tool
+from src.handler.agent.task_state import STATE_KEY, completed_state, plan_turn
 from src.handler.agent.tools_score import make_score_tools
 from src.handler.llm_model.llm_factory import LLMFactory
 from src.handler.user_history_manager import UserHistoryManager
@@ -86,24 +87,31 @@ class AgentHandler:
         if len(text) > MAX_MESSAGE_CHARS:
             raise AgentError(f"message 长度不能超过 {MAX_MESSAGE_CHARS} 字", 400)
 
-        model = await self._create_model(db)
-        system_prompt = await self._resolve_system_prompt(db)
         # 服务端生成授权目录：只含当前用户有权访问的库，失败时降级为空目录
         catalog = await self._load_catalog(db, user_id)
-        system_prompt = self._with_catalog(system_prompt, catalog)
-
-        # 读历史失败降级为空历史，不影响本次回答
         history = await self._read_history(user_id)
-        input_messages = [*history, HumanMessage(content=text)]
-
+        plan = plan_turn(text, catalog, history, collection_id)
         ctx = ToolContext(
             user_id=user_id,
             user_name=user_name,
             role=role,
             db=db,
             collection_id=collection_id,
-            authorized_collections=catalog,
+            authorized_collections=plan.catalog,
         )
+        if plan.score_kind:
+            ctx.expected_score_task = {"kind": plan.score_kind, **(plan.score_filters or {})}
+            if plan.semester:
+                ctx.expected_score_task["semester"] = plan.semester
+        if plan.clarification:
+            await self._persist_turn(user_id, text, AIMessage(content=plan.clarification), ctx)
+            return self._response(plan.clarification, ctx)
+        model = await self._create_model(db)
+        system_prompt = await self._resolve_system_prompt(db)
+        system_prompt = self._with_catalog(system_prompt, plan.catalog)
+        if plan.hint:
+            system_prompt += "\n\n" + plan.hint
+        input_messages = [*plan.history, HumanMessage(content=text)]
         agent = create_agent(
             model,
             tools=self._build_tools(ctx),
@@ -144,7 +152,12 @@ class AgentHandler:
 
         # 成绩查询属于受权限保护的数据：姓名/学号查询若未实际调用跨学生工具，
         # 不采信模型文本；回答中的学号也必须来自本轮工具结果。
-        if _requests_other_student_scores(text):
+        if ctx.ranking_requested or _PUBLIC_RANKING.search(text):
+            content = _render_rankings(ctx.ranking_results)
+            final_message = AIMessage(content=content)
+            ctx.score_sources.clear()
+            persist = bool(ctx.ranking_results)
+        elif _requests_other_student_scores(text):
             called_score_tool = any(
                 item.get("tool") == "get_student_scores" for item in ctx.trace
             )
@@ -156,7 +169,29 @@ class AgentHandler:
                 ctx.score_sources.clear()
                 persist = False
 
+        if plan.scoped and not ctx.searched_collections and not ctx.trace:
+            content = "这次未能在指定知识库中完成检索，请确认库名或稍后重试。"
+            persist = False
+        state_blocked = False
+        if plan.score_kind:
+            task = ctx.score_task or {}
+            if any(task.get(key) != value for key, value in ctx.expected_score_task.items()):
+                if any("权限不足" in t["summary"] for t in ctx.trace if not t["ok"]):
+                    content = "当前账号没有查询该类成绩的权限。"
+                else:
+                    content = "本次未能核实追问的成绩条件，请明确查询类型和学期后重试。"
+                ctx.score_sources.clear()
+                ctx.sources.clear()
+                final_message = AIMessage(content=content)
+                state_blocked = True
+                persist = True
+
         if persist:
+            final_message.response_metadata.pop(STATE_KEY, None)
+            state = None if state_blocked else completed_state(ctx)
+            if state or ctx.trace or state_blocked:
+                # 失败、跨学生或混合任务也划出历史边界，不保存其中的查询条件。
+                final_message.response_metadata[STATE_KEY] = state or {"kind": "end"}
             await self._persist_turn(user_id, text, final_message, ctx)
 
         logger.info(
@@ -339,6 +374,45 @@ def _requested_student_id(text: str) -> str | None:
     """提取本轮明确给出的学号，供最终回答与工具实参核对。"""
     match = re.search(r"(?<!\d)(\d{12})(?!\d)", text or "")
     return match.group(1) if match else None
+
+
+_PUBLIC_RANKING = re.compile(r"排行榜|排名榜|全校[^。！？\n]*排名|各年级[^。！？\n]*排名|前\s*(?:\d+|[一二三四五六七八九十百]+)\s*名")
+
+
+def _render_rankings(results: list[dict]) -> str:
+    """只使用本轮脱敏结果，避免模型把历史中的身份写进排名。"""
+    if not results:
+        return "本次未取得可展示的排名。请确认学期、筛选条件和排名查询权限。"
+
+    def cell(value) -> str:
+        if value is None:
+            return "—"
+        return " ".join(str(value).split()).replace("|", r"\|").replace("*", r"\*")
+
+    sections = []
+    for data in results:
+        rows = data.get("items") or []
+        semester = cell(data.get("semester", {}).get("code"))
+        score_key = "gpa" if data.get("metric") == "gpa" else "total_score"
+        label = "GPA" if score_key == "gpa" else "综合测评总分"
+        heading = f"**{semester} 学期排名（{label}）**"
+        if not rows:
+            sections.append(f"{heading}\n\n本次没有匹配的排名记录。")
+            continue
+        table = ["| 名次 | 姓名（脱敏） | 专业 | 年级 | " + label + " |",
+                 "| --- | --- | --- | --- | --- |"]
+        for row in rows:
+            name = row.get("student_name") or ""
+            masked = name if re.fullmatch(r"[^\s*]?\*+", name) else "匿名"
+            values = (row.get("rank"), masked, row.get("effective_major"), row.get("grade"),
+                      row.get(score_key))
+            table.append("| " + " | ".join(map(cell, values)) + " |")
+        sections.append("\n\n".join([
+            heading,
+            f"本次显示 {len(rows)} 条，共 {cell(data.get('total'))} 条。各专业和年级分别排名。",
+            "\n".join(table),
+        ]))
+    return "\n\n".join(sections)
 
 
 def _requested_student_name(text: str) -> str | None:

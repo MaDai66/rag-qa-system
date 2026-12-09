@@ -9,6 +9,7 @@ import json
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 LANGCHAT = Path(__file__).resolve().parents[2]
 if str(LANGCHAT) not in sys.path:
@@ -272,6 +273,42 @@ def test_trim_empty():
 
 
 # ---------- Agent 读取与调用 ----------
+
+
+@with_restore
+def test_ranking_followup_does_not_repeat_identity_from_history():
+    private = "虚构测试乙 999999999987"
+    patch_agent(result={"messages": [AIMessage(content=f"第 1 名，上一轮查的是 {private}")]})
+    patch_history(history=[HumanMessage(content="查个人成绩"), AIMessage(content=private)])
+    patch_ext()
+
+    def ranking_tools(ctx):
+        ctx.ranking_requested = True
+        ctx.ranking_results.append({
+            "semester": {"code": "2099-2100-1"},
+            "metric": "total",
+            "total": 1,
+            "items": [{"rank": 1, "student_name": "虚**", "student_id": "99********87",
+                       "total_score": 89, "effective_major": "合成专业", "grade": "2099"}],
+        })
+        return []
+
+    with patch.object(AgentHandler, "_build_tools", staticmethod(ranking_tools)):
+        response = run_chat("上学期的排名榜")
+    assert "虚构测试乙" not in response["content"]
+    assert "999999999987" not in response["content"]
+    assert "89" in response["content"]
+    assert captured["appended"][0][2].content == response["content"]
+
+
+@with_restore
+def test_ranking_without_tool_result_does_not_return_model_text():
+    patch_agent(result={"messages": [AIMessage(content="虚构测试乙 999999999987")]})
+    patch_history()
+    patch_ext()
+    response = run_chat("给我看全校排名")
+    assert "未取得可展示的排名" in response["content"]
+    assert "appended" not in captured
 
 
 @with_restore
